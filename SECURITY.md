@@ -4,11 +4,7 @@
 
 ## 私密报告渠道
 
-本项目计划使用 GitHub Private Vulnerability Reporting。**该渠道尚未完成对外可用性验证，不应视为已开通。** 首次公开发布前，维护者必须启用该功能并验证报告入口；验证通过后更新本说明，才可将其作为正式报告渠道。
-
-正式启用后，报告入口为仓库 Security 页中的 “Report a vulnerability”。若看不到该入口，不要将漏洞转发到普通 Issue；等待维护者确认可用的私密渠道。项目目前不提供已经验证的备用邮箱，也不要求报告者公开敏感信息来请求联系。
-
-启用与验证步骤见 [发版与维护指南](docs/releasing.md)。维护者不得将未验证的报告渠道作为已经完成的发布条件。
+登录 GitHub 后，在仓库的 **Security and quality** 页面点击 **Report a vulnerability**，通过 GitHub 私密表单向维护者报告。如果找不到入口，请先确认已登录。 [打开安全报告页面](https://github.com/timmzhang/pins/security)
 
 ## 报告内容
 
