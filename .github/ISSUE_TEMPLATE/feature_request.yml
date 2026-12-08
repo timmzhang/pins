@@ -1,0 +1,15 @@
+name: 功能建议
+description: 告诉我们你希望 Pins 增加或改进什么。
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: 提交前可以先搜一下已有建议。举例时请隐去个人信息和凭证；安全漏洞请按仓库 SECURITY.md 私密报告。
+  - type: textarea
+    id: feature
+    attributes:
+      label: 你希望 Pins 增加或改进什么？
+      description: 用一句话描述你的想法。如果方便，也说说你会在什么时候用到它。
+      placeholder: 例如，每周回顾时，我希望能一键复制本周完成的任务，方便写周报。
+    validations:
+      required: true

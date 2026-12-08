@@ -1,0 +1,21 @@
+name: 问题反馈
+description: 告诉我们你做了什么，遇到了什么问题。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请隐去个人信息和凭证。安全漏洞请按仓库的 SECURITY.md 私密报告。
+  - type: textarea
+    id: actual
+    attributes:
+      label: 遇到了什么问题？
+      description: 简单说说你做了什么，以及随后看到了什么。
+      placeholder: 例如，我在看板上修改了任务标题，刷新后又变回了旧标题。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充信息（选填）
+      description: 如果方便，可以附上复现步骤、报错文字、截图或 Pins 版本。

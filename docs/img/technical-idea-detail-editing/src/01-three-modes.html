@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>灵感详情三态</title>
+<style>
+:root{--bg:#f5f5f3;--panel:#fff;--line:#e6e6e6;--fg:#24231f;--muted:#8a8f99;--blue:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;padding:40px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+h1{margin:0 0 8px;font-size:28px;letter-spacing:-.02em}
+.lead{margin:0 0 28px;color:#69707b}
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.mode-label{margin:0 0 8px;color:#5b6472;font-size:12px;font-weight:650}
+.screen{height:610px;display:flex;flex-direction:column;overflow:hidden;border:1px solid #dfe1e5;border-radius:13px;background:var(--panel);box-shadow:0 10px 30px rgba(20,23,28,.08)}
+.head{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:58px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.crumb,.actions{display:flex;align-items:center;gap:7px;min-width:0}
+.actions{justify-self:end}
+.pill{height:24px;display:inline-flex;align-items:center;padding:0 10px;border-radius:7px;background:#efecfc;color:#6d28d9;font-size:12.5px;font-weight:600}
+.id{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+.sep,.time{color:var(--muted)}
+.seg{display:flex;gap:2px;padding:2px;border-radius:7px;background:#f0f1f3}
+.seg span{padding:3px 8px;border-radius:5px;color:#6b7280;font-size:12px;white-space:nowrap}
+.seg .on{background:#fff;color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:500}
+.promote{padding:6px 10px;border:0;border-radius:8px;background:var(--blue);color:#fff;font-size:12px}
+.delete{display:flex;align-items:center;gap:4px;border:0;background:none;color:#7b818b;font-size:12px}
+.vline{width:1px;height:18px;background:var(--line)}
+.close{font-size:17px;color:#7b818b}
+.main{flex:1;min-height:0;overflow:auto;padding:26px 30px}
+.md,.ta{max-width:920px;font-size:15px;line-height:1.7}
+.md h2{margin:0 0 12px;font-size:19px}
+.md p{margin:0 0 12px;color:#3f434a}
+.md ul{margin:0;padding-left:22px;color:#3f434a}
+.md li{margin:5px 0}
+.md code{padding:1px 5px;border-radius:4px;background:#f0f1f3;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+.ta{width:100%;min-height:360px;padding:0;border:0;outline:0;resize:none;background:transparent;color:var(--fg);font-family:inherit}
+.images{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-width:520px;margin:12px 0}
+.image{height:105px;border:1px solid #e2e5ea;border-radius:8px;background:linear-gradient(145deg,#eff2f6,#d9dfe8);position:relative}
+.image:before,.image:after{content:"";position:absolute;left:14px;right:14px;height:7px;border-radius:4px;background:#c5ceda}
+.image:before{top:24px}.image:after{top:42px;right:38%}
+.split{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1px 1fr}
+.split .source,.split .preview{min-width:0;overflow:auto;padding:26px 30px}
+.hair{background:var(--line)}
+.split .ta{min-height:500px}
+.active{background:#eaf1ff;border-radius:4px}
+.footer{display:flex;gap:18px;margin-top:18px;color:#69707b;font-size:12px}
+.footer span{display:flex;align-items:center;gap:6px}
+.dot{width:7px;height:7px;border-radius:50%;background:#6d28d9}
+@media(max-width:1100px){.modes{grid-template-columns:1fr}.screen{height:560px}}
+</style>
+</head>
+<body>
+<div class="modes">
+  <section>
+    <p class="mode-label">阅读 · 默认</p>
+    <div class="screen">
+      <div class="head"><div class="crumb"><span class="pill">灵感</span><span class="sep">·</span><span class="id">p-8k2f</span><span class="sep">·</span><span class="time">今天 10:01</span></div><div class="seg"><span class="on">阅读</span><span>编辑</span><span>分屏</span></div><div class="actions"><span class="promote">转为待办</span><span class="delete">⌫ 删除</span><span class="vline"></span><span class="close">×</span></div></div>
+      <main class="main"><div class="md"><h2>把详情页变成可以直接落笔的纸面</h2><p>打开仍是完整的 Markdown 渲染。单击任一段落会进入上次使用的编辑布局，光标落在该段末尾。</p><div class="images"><div class="image"></div><div class="image"></div></div><ul><li>阅读与编辑使用相同的 15px 字体和 920px 版心</li><li>链接、图片和文字选择保留原生行为</li><li>图片保留在原始 Markdown 段落</li></ul><p>按 <code>Esc</code> 关闭详情。</p></div></main>
+    </div>
+  </section>
+  <section>
+    <p class="mode-label">编辑 · 点正文进入</p>
+    <div class="screen">
+      <div class="head"><div class="crumb"><span class="pill">灵感</span><span class="sep">·</span><span class="id">p-8k2f</span><span class="sep">·</span><span class="time">今天 10:01</span></div><div class="seg"><span>阅读</span><span class="on">编辑</span><span>分屏</span></div><div class="actions"><span class="promote">转为待办</span><span class="delete">⌫ 删除</span><span class="vline"></span><span class="close">×</span></div></div>
+      <main class="main"><textarea class="ta">## 把详情页变成可以直接落笔的纸面
+
+打开仍是完整的 Markdown 渲染。单击任一段落会进入上次使用的编辑布局，光标落在该段末尾。
+
+- 阅读与编辑使用相同的 15px 字体和 920px 版心
+- 链接、图片和文字选择保留原生行为
+![界面示例](../assets/example.png)
+
+- 图片引用只在原文位置出现
+
+按 `Esc` 回到阅读。</textarea></main>
+    </div>
+  </section>
+  <section>
+    <p class="mode-label">分屏 · 页内双栏</p>
+    <div class="screen">
+      <div class="head"><div class="crumb"><span class="pill">灵感</span><span class="sep">·</span><span class="id">p-8k2f</span><span class="sep">·</span><span class="time">今天 10:01</span></div><div class="seg"><span>阅读</span><span>编辑</span><span class="on">分屏</span></div><div class="actions"><span class="promote">转为待办</span><span class="delete">⌫ 删除</span><span class="vline"></span><span class="close">×</span></div></div>
+      <div class="split"><div class="source"><textarea class="ta">## 把详情页变成可以直接落笔的纸面
+
+打开仍是完整的 Markdown 渲染。
+
+![界面示例](../assets/example.png)
+
+- 双向滚动
+- 点击预览对位源码
+- 当前块高亮</textarea></div><div class="hair"></div><div class="preview"><div class="md"><h2>把详情页变成可以直接落笔的纸面</h2><p>打开仍是完整的 Markdown 渲染。</p><div class="images"><div class="image"></div><div class="image"></div></div><ul class="active"><li>双向滚动</li><li>点击预览对位源码</li><li>当前块高亮</li></ul></div></div></div>
+    </div>
+  </section>
+</div>
+</body>
+</html>
