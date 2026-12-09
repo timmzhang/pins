@@ -16,7 +16,7 @@ Pins 将任务保存在 `~/.pins/`，与程序安装目录和 AI 会话分开。
    pins start <id> --tool codex-cli --auto-worktree --repo <仓库绝对路径>
    ```
 
-   工具名为 `codex-cli`、`claude-code-cli` 或 `trae-cli`。已确立为 Host、分支为空的任务使用 `--host --repo <Host目录>` 重绑。Git 仓库默认使用独立 worktree；非 Git 目录可作为 Host。
+   工具名为 `codex-cli`、`claude-code-cli`、`trae-cli` 或 `agy-cli`。已确立为 Host、分支为空的任务使用 `--host --repo <Host目录>` 重绑。Git 仓库默认使用独立 worktree；非 Git 目录可作为 Host。
 3. 会话身份由运行环境提供，只有确知当前 session id 才显式传 `--session`，不要猜测最近会话。命令返回成功后核对绑定，并将后续命令工作目录切到输出的任务 worktree。
 4. 完成绑定后再按需读取技术文档、历史记录和完整说明；不要在握手前整份读长文档。再次 `pins show <id>` 读取最新描述和补充，按任务内容开工。卡片已是 doing 不能替代成功的 start，也不能只回复“已启动”就结束。
 

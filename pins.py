@@ -3140,6 +3140,15 @@ CHAT_KINDS = ("say", "ack", "beat", "reply")
 CHAT_META_KIND = "meta"
 CLAUDE_PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 CLAUDE_SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+AGY_CLI_DATA_DIR = os.path.expanduser("~/.gemini/antigravity-cli")
+AGY_DESKTOP_DATA_DIRS = (
+    os.path.expanduser("~/.gemini/antigravity"),
+    os.path.expanduser("~/.gemini/antigravity-ide"),
+)
+_AGY_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+_AGY_META_BLOCK_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>",
+    re.S)
 
 
 def chats_dir():
@@ -3482,7 +3491,7 @@ def _chat_is_injected_user_text(text):
 
 
 def _chat_source_for_tool(tool):
-    """owner_tool → 会话存储品牌：codex / trae-cli（rollout）或 claude（session jsonl）。"""
+    """owner_tool → 会话存储品牌：codex / trae-cli（rollout）、claude 或 agy（transcript jsonl）。"""
     tool = norm_agent_tool(tool)
     if tool == "trae-cli":
         return "trae-cli"
@@ -3491,6 +3500,8 @@ def _chat_source_for_tool(tool):
         return "codex"
     if base == "claude-code":
         return "claude"
+    if base == "agy":
+        return "agy"
     return ""
 
 
@@ -3710,6 +3721,74 @@ def _claude_chat_messages(path, start_offset=0, end_offset=None):
     return messages, info
 
 
+def _agy_valid_session_id(session):
+    """限制为单个安全路径段，拒绝路径遍历。"""
+    session = str(session or "").strip()
+    return bool(session and "/" not in session and "\\" not in session
+                and session not in (".", "..") and ".." not in session)
+
+
+def _agy_session_path(session, cli_only=False):
+    """Antigravity 会话日志：优先读完整 transcript_full.jsonl，缺失时回退 transcript.jsonl。"""
+    if not _agy_valid_session_id(session):
+        return ""
+    roots = [AGY_CLI_DATA_DIR] if cli_only else [AGY_CLI_DATA_DIR, *AGY_DESKTOP_DATA_DIRS]
+    for root in roots:
+        if not root:
+            continue
+        logs_dir = os.path.join(root, "brain", session, ".system_generated", "logs")
+        for filename in ("transcript_full.jsonl", "transcript.jsonl"):
+            path = os.path.join(logs_dir, filename)
+            if os.path.isfile(path):
+                return path
+    return ""
+
+
+def _agy_user_text(content):
+    """从 Antigravity USER_INPUT 正文提取真实用户输入，剔除附加元数据标签。"""
+    text = str(content or "")
+    m = _AGY_USER_REQUEST_RE.search(text)
+    if m:
+        return m.group(1).strip()
+    return _AGY_META_BLOCK_RE.sub("", text).strip()
+
+
+def _agy_chat_messages(path, start_offset=0, end_offset=None):
+    """Antigravity transcript jsonl → 与 rollout/claude 同构的消息列表。"""
+    messages, info = [], {"compacted": 0}
+    try:
+        with open(path, "rb") as fh:
+            for offset, raw in _chat_source_lines(fh, start_offset, end_offset, info):
+                if b'"USER_INPUT"' not in raw and b'"PLANNER_RESPONSE"' not in raw:
+                    continue
+                try:
+                    event = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                etype = event.get("type")
+                source = event.get("source")
+                if etype == "USER_INPUT" and source == "USER_EXPLICIT":
+                    text = _agy_user_text(event.get("content"))
+                    if not text or _chat_is_injected_user_text(text):
+                        continue
+                    role = "user"
+                elif etype == "PLANNER_RESPONSE" and source == "MODEL":
+                    text = str(event.get("content") or "").strip()
+                    if not text:
+                        continue
+                    role = "assistant"
+                else:
+                    continue
+                messages.append({"ts": str(event.get("created_at") or ""),
+                                 "role": role, "text": text, "images": [],
+                                 "turn": "", "_offset": offset,
+                                 "_end_offset": info["end_offset"]})
+    except OSError as exc:
+        info["error"] = str(exc)
+        return [], info
+    return messages, info
+
+
 def _classify_chat_messages(messages, tool, session):
     """按轮次给 assistant 消息定 kind：紧跟 say 的第一条是 ack，轮内最后一条是
     reply，其余是 beat；一轮只有一条 assistant 时记为 reply。
@@ -3850,13 +3929,15 @@ def _chat_stats(entries, info):
 
 
 def _chat_source_path(meta):
-    """任务当前会话的存储文件（rollout / Claude session jsonl），找不到返回空串。"""
+    """任务当前会话的存储文件（rollout / Claude / Antigravity transcript jsonl），找不到返回空串。"""
     session = str((meta or {}).get("session_id") or "").strip()
     source = _chat_source_for_tool((meta or {}).get("owner_tool"))
     if not session or not source:
         return ""
     if source == "claude":
         return _claude_session_path(session)
+    if source == "agy":
+        return _agy_session_path(session)
     return _codex_rollout_path(session, source)
 
 
@@ -3871,7 +3952,7 @@ def _chat_drop_open_turns(entries, source, info, path):
     session 没有，只在文件最近仍在写入时丢掉最后一轮（说明多半还在回合中），
     回合真正结束由 Stop hook 补齐。
     """
-    if source == "claude":
+    if source in ("claude", "agy"):
         try:
             active = time.time() - os.path.getmtime(path) < _CHAT_CLAUDE_ACTIVE_SECONDS
         except OSError:
@@ -4011,6 +4092,8 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
     previous = list(old["prints"]) if valid else []
     if source == "claude":
         messages, info = _claude_chat_messages(path, offset, identity["size"])
+    elif source == "agy":
+        messages, info = _agy_chat_messages(path, offset, identity["size"])
     else:
         messages, info = _rollout_chat_messages(path, offset, identity["size"], turn)
         if valid and old.get("completed"):
@@ -4022,6 +4105,8 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
     for span in old.get("pending", []) if valid else []:
         if source == "claude":
             part, pinfo = _claude_chat_messages(path, span["start"], span["end"])
+        elif source == "agy":
+            part, pinfo = _agy_chat_messages(path, span["start"], span["end"])
         else:
             part, pinfo = _rollout_chat_messages(path, span["start"], span["end"], span["turn"])
             info["completed_turns"] |= pinfo["completed_turns"]
@@ -4047,7 +4132,7 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
     # 手动全量可以展示未结束回合，但仍保留该区间供以后同步；Claude Stop 是
     # 唯一显式确认末轮结束的入口，complete_only=False 的自动同步可以推进到 EOF。
     pending = []
-    if source == "claude":
+    if source in ("claude", "agy"):
         active = time.time() - identity["mtime_ns"] / 1e9 < _CHAT_CLAUDE_ACTIVE_SECONDS
         last_say = max((i for i, m in enumerate(kept) if m["role"] == "user"), default=None)
         if active and last_say is not None and (complete_only or not incremental):
@@ -4099,8 +4184,14 @@ def _chat_import_locked(tid, dry_run=False, complete_only=False, incremental=Fal
         if not source:
             unsupported += 1
             continue
-        path = _claude_session_path(session) if source == "claude" else ""
-        chain = ([(session, path)] if path else []) if source == "claude" else _rollout_chat_chain(session, source)
+        if source == "claude":
+            path = _claude_session_path(session)
+            chain = [(session, path)] if path else []
+        elif source == "agy":
+            path = _agy_session_path(session)
+            chain = [(session, path)] if path else []
+        else:
+            chain = _rollout_chat_chain(session, source)
         if not chain:
             continue
         found += 1
@@ -4185,7 +4276,7 @@ def _chat_pull_sync(tid, meta):
         stat = os.stat(path)
     except OSError:
         return
-    quiet = (_chat_source_for_tool(meta.get("owner_tool")) == "claude"
+    quiet = (_chat_source_for_tool(meta.get("owner_tool")) in ("claude", "agy")
              and time.time() - stat.st_mtime >= _CHAT_CLAUDE_ACTIVE_SECONDS)
     key = (path, stat.st_ino, stat.st_size, stat.st_mtime_ns, quiet)
     if _CHAT_PULL_SEEN.get(tid) == key:
@@ -6887,14 +6978,17 @@ def _current_session_id(tool):
     """当前进程所处会话的 session id；拿不到就返回空串。
 
     只认各工具官方注入的环境变量（Codex 的 ``CODEX_THREAD_ID``、Claude 由
-    ``SessionStart`` 经 ``CLAUDE_ENV_FILE`` 注入的那一个）。TRAE CLI 的 thread
-    事实是按任务定位的，这里不做猜测——"不知道"必须能和"不是"区分开。
+    ``SessionStart`` 经 ``CLAUDE_ENV_FILE`` 注入的那一个、Antigravity 的
+    ``ANTIGRAVITY_CONVERSATION_ID``）。TRAE CLI 的 thread 事实是按任务定位的，
+    这里不做猜测——"不知道"必须能和"不是"区分开。
     """
     base = base_tool(tool)
     if base == "codex":
         return os.environ.get("CODEX_THREAD_ID", "").strip()
     if base == "claude-code":
         return os.environ.get(CLAUDE_SESSION_ENV, "").strip()
+    if base == "agy":
+        return os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     return ""
 
 
@@ -6984,7 +7078,7 @@ def _launch_tool_for(meta, requested):
             return tool
         # 只有已知品牌可以回落到 CLI；未知历史值不自动取得执行能力。
         cli = norm_agent_tool(base_tool(tool) + "-cli")
-        if base_tool(tool) in ("codex", "claude-code") and cli in AGENT_TOOLS:
+        if base_tool(tool) in ("codex", "claude-code", "agy") and cli in AGENT_TOOLS:
             return cli
     return ""
 
@@ -7012,7 +7106,8 @@ def cmd_launch(args):
         sys.exit("{} 已归档，不能启动".format(tid))
     # 拒绝启动调用方自己持有的任务：那等于让同一张卡出现第二个会话。
     caller_sessions = {s for s in (os.environ.get("CODEX_THREAD_ID", "").strip(),
-                                   os.environ.get(CLAUDE_SESSION_ENV, "").strip()) if s}
+                                   os.environ.get(CLAUDE_SESSION_ENV, "").strip(),
+                                   os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()) if s}
     task_session = str(meta.get("session_id") or "").strip()
     if (task_session and task_session in caller_sessions) or (
             not caller_sessions and os.environ.get(CLAUDE_TASK_ENV) == tid):
@@ -7100,10 +7195,14 @@ def cmd_start(args):
     # 卡片里的旧 owner，否则从 Claude 任务在 Codex Desktop 手工执行
     # ``pins start`` 时仍会被当成 Claude，无法绑定 CODEX_THREAD_ID。
     def start_tool(value):
-        """保留历史工具 spelling，只收敛 TRAE CLI 的三个入口别名。"""
+        """保留历史工具 spelling，收敛 TRAE CLI 与 Antigravity CLI 的入口别名。"""
         value = norm_tool(value)
-        return ("trae-cli" if value.lower() in ("traex", "traecli", "trae-cli")
-                else value)
+        low = value.lower()
+        if low in ("traex", "traecli", "trae-cli"):
+            return "trae-cli"
+        if low in ("agy", "agy-cli", "antigravity", "antigravity-cli"):
+            return "agy-cli"
+        return value
 
     detected_tool = start_tool(detect_tool())
     tool = (start_tool(args.tool) or detected_tool
@@ -7119,6 +7218,8 @@ def cmd_start(args):
     session = getattr(args, "session", None) or managed_traex_session
     if not session and base_tool(tool) == "codex":
         session = os.environ.get("CODEX_THREAD_ID")
+    if not session and base_tool(tool) == "agy":
+        session = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     if not session and base_tool(tool) == "claude-code":
         # SessionStart hook 通过官方 CLAUDE_ENV_FILE 把 session_id 注入后续
         # Bash/pins 子进程；不再用 10 分钟临时 JSON 在两个进程之间猜测配对。
@@ -7542,7 +7643,7 @@ def _worktree_in_use(wt, ignore_task_preview=False):
 # 会话类进程名：Agent 本体即使脱离终端（Codex app-server 以 start_new_session
 # 启动、没有控制终端）也绝不能被当成残留后台进程结束。
 WORKTREE_SESSION_EXE_NAMES = frozenset((
-    "claude", "codex", "traecli", "traex", "trae", "trae-cli"))
+    "claude", "codex", "traecli", "traex", "trae", "trae-cli", "agy"))
 WORKTREE_HOLDER_TERM_WAIT = 3.0
 WORKTREE_HOLDER_KILL_WAIT = 1.0
 
@@ -9079,6 +9180,11 @@ def _local_session_record(tool, session):
                                    "rollout-*-{}.jsonl.zst".format(session))
             return any(os.path.isfile(path) for path in glob.iglob(pattern))
         return False
+    if brand == "agy":
+        if not _agy_valid_session_id(session):
+            return False
+        conv_db = os.path.join(AGY_CLI_DATA_DIR, "conversations", session + ".db")
+        return os.path.isfile(conv_db) or bool(_agy_session_path(session, cli_only=True))
     return True
 
 
@@ -12134,6 +12240,12 @@ def detect_surface(base=""):
         return env["PINS_SURFACE"]
     if base == "trae-cli":
         return "cli"
+    if base == "agy":
+        app_dir = os.path.basename((env.get("ANTIGRAVITY_APP_DATA_DIR") or "").rstrip("/"))
+        if app_dir == "antigravity-cli":
+            return "cli"
+        if env.get("JETSKI_APP_DATA_DIR") or app_dir in ("antigravity", "antigravity-ide"):
+            return "desktop"
     for k in ("CLAUDE_DESKTOP", "CODEX_DESKTOP", "PINS_DESKTOP"):
         if env.get(k):
             return "desktop"
@@ -12152,6 +12264,8 @@ def detect_tool():
         base = "claude-code"
     elif env.get("CODEX") or env.get("CODEX_SANDBOX"):
         base = "codex"
+    elif env.get("ANTIGRAVITY_AGENT") or env.get("ANTIGRAVITY_CONVERSATION_ID"):
+        base = "agy"
     elif _running_under_traex():
         base = "trae-cli"
     if base is None:
@@ -12187,8 +12301,13 @@ def norm_agent_tool(v):
     ``claude-code-cli``。
     """
     v = norm_tool(v)
-    if v.lower() in ("traex", "traecli", "trae-cli"):
+    low = v.lower()
+    if low in ("traex", "traecli", "trae-cli"):
         return "trae-cli"
+    if low in ("agy", "agy-cli", "antigravity", "antigravity-cli"):
+        return "agy-cli"
+    if low in ("agy-desktop", "antigravity-desktop"):
+        return "agy-desktop"
     return "claude-code-cli" if v == "claude-code" else v
 
 
@@ -12484,6 +12603,7 @@ def _in_ai_session():
         return True
     if (env.get("CLAUDE_CODE") or env.get("CLAUDECODE")
             or env.get("CODEX") or env.get("CODEX_SANDBOX")
+            or env.get("ANTIGRAVITY_AGENT") or env.get("ANTIGRAVITY_CONVERSATION_ID")
             or env.get("TRAE_BRAND_NAME") or env.get("TRAE_JWT_TOKEN_PATH")
             or env.get("TERM_PRODUCT") == "Trae"
             or any(k.upper().startswith("TRAE") for k in env)):
@@ -14101,7 +14221,7 @@ def _sys_load_str():
         load1, load5, load15 = os.getloadavg()
         out = subprocess.run(["ps", "-ax", "-o", "command="],
                              capture_output=True, text=True, timeout=1).stdout
-        counts = {"claude": 0, "codex": 0, "traex": 0}
+        counts = {"claude": 0, "codex": 0, "traex": 0, "agy": 0}
         aliases = {"traecli": "traex", "trae-cli": "traex"}
         for line in out.splitlines():
             line = line.strip()
@@ -14115,8 +14235,9 @@ def _sys_load_str():
             if base in counts:
                 counts[base] += 1
         return ("load={:.1f}/{:.1f}/{:.1f} claude_procs={} codex_procs={} "
-                "traex_procs={} {}").format(
-            load1, load5, load15, counts["claude"], counts["codex"], counts["traex"],
+                "traex_procs={} agy_procs={} {}").format(
+            load1, load5, load15, counts["claude"], counts["codex"],
+            counts["traex"], counts["agy"],
             _mem_pressure_str()).rstrip()
     except Exception:
         return ""
@@ -14143,6 +14264,12 @@ AGENT_CLI_PROBES = {
         "names": ("traex", "traecli"),
         "paths": ("~/.local/bin/traex", "~/.local/bin/traecli",
                   "/usr/local/bin/traex", "/usr/local/bin/traecli"),
+        "install": "",
+    },
+    "agy-cli": {
+        "names": ("agy",),
+        "paths": ("/opt/homebrew/bin/agy", "/usr/local/bin/agy",
+                  "~/.local/bin/agy"),
         "install": "",
     },
 }
@@ -14187,6 +14314,11 @@ def _find_codex():
 def _find_traex():
     """定位 TRAE CLI；``traex`` 与 ``traecli`` 是同一实体的可执行入口。"""
     return probe_agent_cli("trae-cli")[0]
+
+
+def _find_agy():
+    """定位 Antigravity CLI（``agy``）。"""
+    return probe_agent_cli("agy-cli")[0]
 
 
 CODEX_CONFIG = os.path.expanduser("~/.codex/config.toml")
@@ -14499,6 +14631,16 @@ def _codex_prompt(tid):
 def _traex_prompt(tid):
     """用 TRAE CLI 的 ``$skill`` 入口显式调用 Pins，并固化规范工具身份。"""
     return "$pins start --tool trae-cli " + tid
+
+
+def _agy_flags(_wt):
+    """Antigravity CLI 启动参数：不覆盖权限策略，继承用户当前的 agy 默认配置。"""
+    return []
+
+
+def _agy_prompt(tid):
+    """用 Antigravity CLI 的斜杠 Skill 入口显式启动任务。"""
+    return "/pins start " + tid
 
 
 def _noop_agent_prepare(_wt):
@@ -15237,6 +15379,19 @@ AGENT_TOOLS = {
         "title_args": lambda _tid: [],
         "runner": "traex",
         "resume_args": lambda wt, session: (["resume"] + _traex_flags(wt), session),
+    },
+    "agy-cli": {
+        "label": "Antigravity CLI",
+        "find_exe": _find_agy,
+        "flags": _agy_flags,
+        "prompt": _agy_prompt,
+        "prompt_flag": "-i",
+        "env": {"PINS_TOOL": "agy-cli"},
+        "prepare": _noop_agent_prepare,
+        "pre_worktree": True,
+        "title_args": lambda _tid: [],
+        "runner": "plain",
+        "resume_args": lambda wt, session: (_agy_flags(wt) + ["--resume"], session),
     },
 }
 
@@ -19512,7 +19667,7 @@ def cmd_traex_run(args):
 
 def _agent_term_argv(wt, exe, prompt, extra_flags=(), tag="", env=None, runner="plain",
                      resume_session="", empty_session=False,
-                     launch_id="", launch_action="execute"):
+                     launch_id="", launch_action="execute", prompt_flag=""):
     """构造「唤起本机终端，在 wt 目录跑 exe [extra_flags] prompt」的 argv。
     PINS_AGENT_TERM=ghostty|terminal 可强制；默认装了 Ghostty 用 Ghostty，
     否则回落 Terminal.app（macOS 必有且可 AppleScript 脚本化）。
@@ -19561,6 +19716,8 @@ def _agent_term_argv(wt, exe, prompt, extra_flags=(), tag="", env=None, runner="
         # can be written back to the card.  The child inherits the real TTY.
         command = [exe] + list(extra_flags) + ([prompt] if prompt else [])
         if resume_session and terminal_env.get("PINS_RESUME_PROMPT"):
+            if prompt_flag:
+                command.append(prompt_flag)
             command.append(terminal_env["PINS_RESUME_PROMPT"])
         managed_cmd = " ".join(shlex.quote(x) for x in _runtime_command(
             "_agent-run", "--worktree", wt, "--launch-id", launch_id,
@@ -19628,7 +19785,7 @@ def _agent_term_argv(wt, exe, prompt, extra_flags=(), tag="", env=None, runner="
 def _task_resume_tool(meta):
     """从 owner_tool 品牌解析可恢复的 CLI。"""
     return {"claude-code": "claude-code-cli", "codex": "codex-cli",
-            "trae-cli": "trae-cli"}.get(
+            "trae-cli": "trae-cli", "agy": "agy-cli"}.get(
         base_tool(meta.get("owner_tool")), "")
 
 
@@ -20034,6 +20191,8 @@ def board_launch_agent(tid, action="execute", tool="", req_at=None, fresh_branch
             extra_flags, prompt = spec["flags"](wt), ""
         else:
             extra_flags, prompt = spec["flags"](wt), spec["prompt"](tid)
+            if spec.get("prompt_flag") and prompt:
+                extra_flags = list(extra_flags) + [spec["prompt_flag"]]
         # Claude --resume 的 session id 是可选参数；标题参数必须放在它之前。
         # 持久 hook 入口缺失同样走启动失败回执，并释放 inflight 标记。
         if not claude_attach_job:
@@ -20108,7 +20267,8 @@ def board_launch_agent(tid, action="execute", tool="", req_at=None, fresh_branch
                     wt, exe, prompt, extra_flags, tag=tid, env=launch_env,
                     runner=spec.get("runner", "plain"),
                     resume_session=session if resume else "", empty_session=restart,
-                    launch_id=launch_id, launch_action=action)
+                    launch_id=launch_id, launch_action=action,
+                    prompt_flag=spec.get("prompt_flag", ""))
                 argv_done = time.monotonic()
                 proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, start_new_session=True)

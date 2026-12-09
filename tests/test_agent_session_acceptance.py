@@ -31,7 +31,9 @@ class AgentSessionAcceptanceTest(unittest.TestCase):
         for name in (
                 "CLAUDE_CODE", "CLAUDECODE", "CODEX", "CODEX_SANDBOX",
                 "CODEX_THREAD_ID", "PINS_TOOL", "PINS_TASK_ID", "PINS_LAUNCH_ID",
-                "PINS_CLAUDE_SESSION_ID", "CLAUDE_ENV_FILE"):
+                "PINS_CLAUDE_SESSION_ID", "CLAUDE_ENV_FILE",
+                "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
+                "ANTIGRAVITY_APP_DATA_DIR", "JETSKI_APP_DATA_DIR"):
             self.env.pop(name, None)
 
     def tearDown(self):
