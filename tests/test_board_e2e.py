@@ -263,10 +263,10 @@ if __name__ == "__main__":
         @classmethod
         def _start_board(cls):
             env = dict(os.environ)
-            # Keep three-tool menu tests independent of developer installations.
+            # Keep tool menu tests independent of developer installations.
             tool_bin = os.path.join(cls.runtime_root, "bin")
             os.mkdir(tool_bin)
-            for name in ("claude", "codex", "traecli"):
+            for name in ("claude", "codex", "traecli", "agy"):
                 os.symlink("/usr/bin/true", os.path.join(tool_bin, name))
             env["PATH"] = tool_bin + os.pathsep + env["PATH"]
             env["PINS_RUNTIME_ROOT"] = cls.runtime_root
@@ -278,6 +278,10 @@ if __name__ == "__main__":
             env.pop("PINS_ISOLATE_STORE", None)
             env.pop("CODEX_THREAD_ID", None)
             env.pop("PINS_TOOL", None)
+            env.pop("ANTIGRAVITY_AGENT", None)
+            env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+            env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+            env.pop("JETSKI_APP_DATA_DIR", None)
             started = subprocess.run(
                 [sys.executable, PINS_PY, "ui", "--port", str(cls.board_port),
                  "--isolate", "--no-open"],
@@ -2625,7 +2629,7 @@ if __name__ == "__main__":
         def test_trae_cli_tool_picker_identity_survives_refresh(self):
             self.wait_js("Array.isArray(DATA.available_tools)")
             self.cdp.evaluate("detectTools()", await_promise=True)
-            expected = ["claude-code-cli", "codex-cli", "trae-cli"]
+            expected = ["claude-code-cli", "codex-cli", "trae-cli", "agy-cli"]
             self.assertEqual(self.cdp.evaluate("DATA.available_tools"), expected)
 
             def open_picker():
@@ -2634,8 +2638,8 @@ if __name__ == "__main__":
                     "DATA.available_tools,'选择 AI 工具','card')")
                 self.wait_js(
                     "document.getElementById('ddMenu').classList.contains('show') && "
-                    "document.querySelectorAll('#ddMenu .opt').length === 3",
-                    message="三工具选择器显示")
+                    "document.querySelectorAll('#ddMenu .opt').length === 4",
+                    message="四工具选择器显示")
                 return self.cdp.evaluate("""
                     (() => {
                       const menu=document.getElementById('ddMenu');
@@ -2655,8 +2659,10 @@ if __name__ == "__main__":
 
             state = open_picker()
             self.assertEqual([item["value"] for item in state["items"]], expected)
-            self.assertEqual(state["items"][-1]["text"], "trae-cli")
-            self.assertEqual(state["items"][-1]["icon"], "/icons/trae.png")
+            self.assertEqual(state["items"][2]["text"], "trae-cli")
+            self.assertEqual(state["items"][2]["icon"], "/icons/trae.png")
+            self.assertEqual(state["items"][3]["text"], "Antigravity CLI")
+            self.assertTrue(state["items"][3]["icon"].startswith("data:image/svg+xml,"))
             self.assertNotIn("traex-cli", json.dumps(state, ensure_ascii=False))
             self.assertGreater(state["rect"]["width"], 200)
             self.assertGreater(state["rect"]["height"], 100)
@@ -2821,7 +2827,8 @@ if __name__ == "__main__":
             self.assertEqual(state["header"], "切换到")
             self.assertEqual(
                 [(item["tool"], item["text"]) for item in state["items"]],
-                [("claude-code-cli", "Claude Code CLI"), ("trae-cli", "trae-cli")])
+                [("claude-code-cli", "Claude Code CLI"), ("trae-cli", "trae-cli"),
+                 ("agy-cli", "Antigravity CLI")])
             self.assertTrue(all(item["role"] == "menuitem" and item["logo"]
                                 for item in state["items"]))
             # 展开后弹层重新定位，仍在视口内
@@ -2830,11 +2837,11 @@ if __name__ == "__main__":
 
             # 键盘：↓ / ↑ 在列表里移动高亮
             self.press_key("ArrowDown")
-            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [True, False])
+            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [True, False, False])
             self.press_key("ArrowDown")
-            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [False, True])
+            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [False, True, False])
             self.press_key("ArrowUp")
-            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [True, False])
+            self.assertEqual([i["hl"] for i in self.launch_menu_state()["items"]], [True, False, False])
             # Esc 第一次只收起列表并把焦点还给 ▾，第二次才关弹层并把焦点还给「启动失败」胶囊
             self.press_key("Escape")
             state = self.launch_menu_state()
@@ -3066,7 +3073,7 @@ if __name__ == "__main__":
                 self.cdp.evaluate("load()", await_promise=True)
                 self.cdp.evaluate("detectTools(true)", await_promise=True)
                 self.assertEqual(self.cdp.evaluate("DATA.available_tools"),
-                                 ["claude-code-cli", "codex-cli", "trae-cli"])
+                                 ["claude-code-cli", "codex-cli", "trae-cli", "agy-cli"])
 
                 # 5) 没有 launchTool（首次执行就失败）：主体是「选择工具启动」开关，
                 #    列表表头「启动工具」，列出全部工具；回车展开，↓ + 回车启动
@@ -3086,7 +3093,7 @@ if __name__ == "__main__":
                 self.assertEqual(state["expanded"], "false")
                 self.assertEqual(state["header"], "启动工具")
                 self.assertEqual([i["tool"] for i in state["items"]],
-                                 ["claude-code-cli", "codex-cli", "trae-cli"])
+                                 ["claude-code-cli", "codex-cli", "trae-cli", "agy-cli"])
                 self.press_key("Enter")
                 state = self.launch_menu_state()
                 self.assertTrue(state["listOpen"])

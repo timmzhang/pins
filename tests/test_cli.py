@@ -33,6 +33,10 @@ class PinsCliTestCase(unittest.TestCase):
         self.env.pop("CODEX_SANDBOX", None)
         self.env.pop("CODEX_THREAD_ID", None)
         self.env.pop("PINS_TOOL", None)
+        self.env.pop("ANTIGRAVITY_AGENT", None)
+        self.env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+        self.env.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+        self.env.pop("JETSKI_APP_DATA_DIR", None)
         # 新 Claude 会话由 SessionStart hook 通过 CLAUDE_ENV_FILE 注入；黑盒测试
         # 直接提供等价结果，避免把旧版无注入会话当作正常启动路径。
         self.env["PINS_CLAUDE_SESSION_ID"] = "cli-test-session"

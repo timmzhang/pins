@@ -2490,14 +2490,22 @@ const LAUNCH_FAIL=new Map();
 // Agent 工具展示名映射：值域 = 后端 AGENT_TOOLS 的 key（available_tools 下发）
 const TOOL_LBL={"claude-code-cli":"Claude Code CLI","claude-code":"Claude Code CLI",
   "claude-code-desktop":"Claude Code","codex-cli":"Codex CLI","codex-desktop":"Codex",
-  "trae-cli":"trae-cli","traex":"trae-cli","traecli":"trae-cli"};
+  "trae-cli":"trae-cli","traex":"trae-cli","traecli":"trae-cli",
+  "agy-cli":"Antigravity CLI","agy-desktop":"Antigravity","agy":"Antigravity CLI",
+  "antigravity":"Antigravity CLI","antigravity-cli":"Antigravity CLI"};
 function toolLabel(t){return TOOL_LBL[t]||t;}
 const TOOL_ICON_FILE={"claude-code-cli":"claude","claude-code":"claude","codex-cli":"codex",
-  "trae-cli":"trae","traex":"trae","traecli":"trae"};
+  "trae-cli":"trae","traex":"trae","traecli":"trae",
+  "agy-cli":"agy","agy-desktop":"agy","agy":"agy","antigravity":"agy","antigravity-cli":"agy"};
+const TOOL_DATA_ICON={
+  agy:"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4f6ef7"/><path d="M12 5.5 6.4 18.2h2.8l1.2-2.9h3.2l1.2 2.9h2.8L12 5.5Zm-.8 7.5.8-2.2.8 2.2h-1.6Z" fill="#fff"/></svg>'),
+};
+function toolIconSrc(name){return TOOL_DATA_ICON[name]||(name?`/icons/${name}.png`:"");}
 function toolPickImg(t){
   const s=(t||"").toLowerCase();
-  const f=TOOL_ICON_FILE[t]||(s.includes("claude")?"claude":s.includes("codex")?"codex":"");
-  return f?`<img class="tool-pick-img" src="/icons/${f}.png" alt="">`:"";
+  const f=TOOL_ICON_FILE[t]||(s.includes("claude")?"claude":s.includes("codex")?"codex":(s==="agy"||s.startsWith("agy-")||s.includes("antigravity"))?"agy":"");
+  const src=toolIconSrc(f);
+  return src?`<img class="tool-pick-img" src="${src}" alt="">`:"";
 }
 function toolPickLabel(t){return toolPickImg(t)+esc(toolLabel(t));}
 // 筛选器记忆：变量本身是内存态，另存一份到 localStorage，刷新/重开浏览器不丢；URL 参数优先于记忆值
@@ -2586,7 +2594,7 @@ function toggleTagFilter(name){
 }
 // AI 工具品牌小徽标（品牌色 + 字符，非官方 logo）
 // 品牌图标与第三方权利边界见 THIRD_PARTY_NOTICES.md。
-const TOOL_IMG={claude:"claude",codex:"codex",trae:"trae"};
+const TOOL_IMG={claude:"claude",codex:"codex",trae:"trae",agy:"agy"};
 // 运行端图标：桌面（显示器）/ 终端（命令行）
 const SURFACE_ICON={
   desktop:`<svg class="sfc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`,
@@ -2599,6 +2607,7 @@ function parseTool(owner){
   if(["trae-cli","traex","traecli"].includes(s)){brand="trae";label="trae-cli";}
   else if(s.includes("claude")){brand="claude";label="Claude Code";}
   else if(s.includes("codex")){brand="codex";label="Codex";}
+  else if(s==="agy"||s.startsWith("agy-")||s.includes("antigravity")){brand="agy";label="Antigravity";}
   let surface="";
   if(["trae-cli","traex","traecli"].includes(s))surface="cli";
   else if(/desktop|app/.test(s))surface="desktop";
@@ -2609,7 +2618,8 @@ function toolChip(owner){
   const t=parseTool(owner);
   if(!t) return "";
   const sfc=t.surface?SURFACE_ICON[t.surface]:"";
-  const brd=(t.brand&&TOOL_IMG[t.brand])?`<img class="tbimg" src="/icons/${TOOL_IMG[t.brand]}.png" alt="">`:"";
+  const src=t.brand&&TOOL_IMG[t.brand]?toolIconSrc(TOOL_IMG[t.brand]):"";
+  const brd=src?`<img class="tbimg" src="${src}" alt="">`:"";
   const sl=t.surface==="desktop"?"桌面端":(t.surface==="cli"?"CLI":"");
   if(!sfc&&!brd) return "";
   const tip=(t.label||owner)+(sl?" · "+sl:"");
@@ -2713,9 +2723,10 @@ function showArchiveBlockedModal(entries){
 function toolBase(t){
   const s=(t||"").toLowerCase();
   if(["trae-cli","traex","traecli"].includes(s))return "trae-cli";
+  if(["agy","agy-cli","agy-desktop","antigravity","antigravity-cli","antigravity-desktop"].includes(s))return "agy";
   return s.replace(/-(desktop|cli|terminal|app)$/g,"");
 }
-function resumeTool(t){const b=toolBase(t);return b==="codex"?"codex-cli":b==="claude-code"?"claude-code-cli":b==="trae-cli"?"trae-cli":"";}
+function resumeTool(t){const b=toolBase(t);return b==="codex"?"codex-cli":b==="claude-code"?"claude-code-cli":b==="trae-cli"?"trae-cli":b==="agy"?"agy-cli":"";}
 function detailRepoLaunchAnchor(){
   return document.getElementById("d-repo-pick")||document.getElementById("d-nav-workspace-pick")||
     document.getElementById("d-repo-value");
@@ -7218,7 +7229,8 @@ function chatUserLines(text){
 }
 function chatBotIcon(tool){
   const t=parseTool(tool);
-  const img=t&&t.brand&&TOOL_IMG[t.brand]?`<img src="/icons/${TOOL_IMG[t.brand]}.png" alt="">`:"";
+  const src=t&&t.brand&&TOOL_IMG[t.brand]?toolIconSrc(TOOL_IMG[t.brand]):"";
+  const img=src?`<img src="${src}" alt="">`:"";
   return img||IC_ROLE_BOT;
 }
 function renderChatTurn(t){
@@ -7858,7 +7870,7 @@ async function openDetail(id,opts){
     :launchPending
     ?`<section class="launch-panel pending"><span class="launch-mark">…</span><div><div class="launch-panel-title">Agent 正在启动</div><div class="launch-panel-msg">正在创建终端会话并等待 Agent 绑定任务。</div>${launchMeta}</div></section>`
     :(needsWorkspace?`<section class="launch-panel missing"><span class="launch-mark">!</span><div><div class="launch-panel-title">Agent 未启动</div><div class="launch-panel-msg">未分配仓库或工作区。选择一个工作区后即可启动 Agent 会话。</div></div><div class="launch-panel-actions"><button class="primary" id="d-pick-workspace" type="button">${IC_FOLDER} 选择工作区并启动</button></div></section>`
-    :(noTools?`<section class="launch-panel missing"><span class="launch-mark">!</span><div><div class="launch-panel-title">未检测到可用的 AI 工具</div><div class="launch-panel-msg">本机没有找到 Claude Code、Codex 或 trae-cli 的可执行文件。安装其一后回到这里启动。</div></div></section>`
+    :(noTools?`<section class="launch-panel missing"><span class="launch-mark">!</span><div><div class="launch-panel-title">未检测到可用的 AI 工具</div><div class="launch-panel-msg">本机没有找到 Claude Code、Codex、trae-cli 或 Antigravity CLI 的可执行文件。安装其一后回到这里启动。</div></div></section>`
     :(needsTool?`<section class="launch-panel missing"><span class="launch-mark">!</span><div><div class="launch-panel-title">Agent 未启动</div><div class="launch-panel-msg">还没有选择 AI 工具，Agent 尚未启动。选择工具即可启动会话。</div></div><div class="launch-panel-actions"><button class="primary dd-trigger" id="d-pick-tool" type="button">${IC_EDIT} 选择 AI 工具并启动</button></div></section>`:"")));
   const detailTagValues=d.tags||[];
   const detailTags=detailTagValues.map(tag=>tagChipHTML(tag,"",true)).join("")+
@@ -11331,7 +11343,7 @@ window.addEventListener("pagehide",e=>{
 const IS_INSIGHTS=location.pathname==='/insights';
 let INS_DATA=null,INS_SEQ=0,INS_LAST=0,INS_PENDING=false,INS_ABORT=null,INS_OPTIONS={range:'30',repo:''};
 try{const saved=JSON.parse(localStorage.getItem('pins-insights')||'{}');if(['7','30','90','all'].includes(saved.range))INS_OPTIONS.range=saved.range;if(typeof saved.repo==='string')INS_OPTIONS.repo=saved.repo;}catch(_){}
-const INS_COLORS={'codex-cli':'#2a78d6','codex-desktop':'#7665b2','claude-cli':'#eb6834','claude-desktop':'#1baf7a','trae-cli':'#eda100','未记录':'#a8a6a1'};
+const INS_COLORS={'codex-cli':'#2a78d6','codex-desktop':'#7665b2','claude-cli':'#eb6834','claude-desktop':'#1baf7a','trae-cli':'#eda100','agy-cli':'#4f6ef7','agy-desktop':'#7c5ce6','未记录':'#a8a6a1'};
 const insColor=k=>INS_COLORS[k]||'#8a8880';
 const insKeys=o=>{const order=Object.keys(INS_COLORS),rank=k=>order.includes(k)?order.indexOf(k):99;return Object.keys(o).sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b));};
 const insTool=k=>{const original=({'claude-cli':'claude-code-cli','claude-desktop':'claude-code-desktop'})[k]||k;return `<span class="ins-tool">${toolChip(original)}${esc(k)}</span>`;};

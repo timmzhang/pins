@@ -1,6 +1,6 @@
 # Pins 技术方案：Agent 任务执行
 
-> 创建于 2026-07-11 09:39，最后更新于 2026-12-05 14:35。
+> 创建于 2026-07-11 09:39，最后更新于 2026-12-09 11:15。
 
 ## 方案摘要
 
@@ -52,18 +52,18 @@ flowchart LR
 
 ## 工具适配表
 
-| 能力 | Claude Code CLI | Codex CLI | `trae-cli` |
-|---|---|---|---|
-| 适配键 | `claude-code-cli` | `codex-cli` | `trae-cli` |
-| Skill 首条消息（仅全新执行下发） | `/pins start --takeover <id>` | `$pins start <id>` | `$pins start <id>` |
-| 批准策略 | `--permission-mode bypassPermissions` | 默认继承 Codex；可显式选 `on-request` / `never` / `untrusted` | 继承 TRAE CLI 用户配置 |
-| 安全护栏 | PreToolUse guard hook | OS 沙箱 + 显式写目录白名单 | OS 沙箱 + 显式写目录白名单 |
-| worktree 准备 | 唤起前由 Pins 预建（Claude 进程 cwd 在启动时固化，会话内建 worktree 搬不动进程） | 唤起前由 Pins 在沙箱外预建 | 唤起前由 Pins 在沙箱外预建 |
-| 目录信任 | 无额外处理 | 唤起前写入 Codex 项目信任配置 | 不写 Codex 或 TRAE 用户配置 |
-| 会话标识 | `SessionStart` 经 `CLAUDE_ENV_FILE` 注入 `PINS_CLAUDE_SESSION_ID` | 优先读取 `CODEX_THREAD_ID` | `_traex-run` 落盘当前 controller 的 thread 事实 |
-| 标题 | `--name` 立即命名 + `UserPromptSubmit` hook 自动同步/旧会话阻断 + `Stop` hook 回合结束落 `✅` | Codex 原生 spinner + Pins 任务状态标题 | TRAE CLI 原生 spinner + Pins 任务状态标题 |
+| 能力 | Claude Code CLI | Codex CLI | `trae-cli` | Antigravity CLI (`agy-cli`) |
+|---|---|---|---|---|
+| 适配键 | `claude-code-cli` | `codex-cli` | `trae-cli` | `agy-cli` |
+| Skill 首条消息（仅全新执行下发） | `/pins start --takeover <id>` | `$pins start <id>` | `$pins start <id>` | `-i "/pins start <id>"` |
+| 批准策略 | `--permission-mode bypassPermissions` | 默认继承 Codex；可显式选 `on-request` / `never` / `untrusted` | 继承 TRAE CLI 用户配置 | 继承 Antigravity CLI 用户默认配置 |
+| 安全护栏 | PreToolUse guard hook | OS 沙箱 + 显式写目录白名单 | OS 沙箱 + 显式写目录白名单 | 继承用户配置 |
+| worktree 准备 | 唤起前由 Pins 预建（Claude 进程 cwd 在启动时固化，会话内建 worktree 搬不动进程） | 唤起前由 Pins 在沙箱外预建 | 唤起前由 Pins 在沙箱外预建 | 唤起前由 Pins 预建 |
+| 目录信任 | 无额外处理 | 唤起前写入 Codex 项目信任配置 | 不写 Codex 或 TRAE 用户配置 | 无额外处理 |
+| 会话标识 | `SessionStart` 经 `CLAUDE_ENV_FILE` 注入 `PINS_CLAUDE_SESSION_ID` | 优先读取 `CODEX_THREAD_ID` | `_traex-run` 落盘当前 controller 的 thread 事实 | 直接读取 `ANTIGRAVITY_CONVERSATION_ID` |
+| 标题 | `--name` 立即命名 + `UserPromptSubmit` hook 自动同步/旧会话阻断 + `Stop` hook 回合结束落 `✅` | Codex 原生 spinner + Pins 任务状态标题 | TRAE CLI 原生 spinner + Pins 任务状态标题 | 沿用终端默认标题 |
 
-`traex`、`traecli` 和 `trae-cli` 都归一为规范身份 `trae-cli`。未知历史工具值原样保存，仅公开 CLI 的精确别名可以归一为 `trae-cli`；不自动将历史工具改成可执行 CLI。
+`traex`、`traecli` 和 `trae-cli` 都归一为规范身份 `trae-cli`；`agy`、`antigravity`、`antigravity-cli` 和 `agy-cli` 归一为规范身份 `agy-cli`。未知历史工具值原样保存，仅公开 CLI 的精确别名可以归一为对应 CLI；不自动将历史工具改成可执行 CLI。
 
 新增工具时，只有在能定义可执行文件定位、启动参数、Skill prompt、安全策略和前置准备后，才能进入 `AGENT_TOOLS`。
 

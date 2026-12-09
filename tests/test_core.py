@@ -79,7 +79,8 @@ class PinsTestCase(RuntimeRootMixin, unittest.TestCase):
         self._cleared_env = {}
         for key in ("PINS_TASK_ID", "PINS_LAUNCH_ID", "PINS_CLAUDE_SESSION_ID", "PINS_TOOL",
                     "PINS_CTX", "PINS_CODEX_SOCKET", "CODEX_THREAD_ID",
-                    "CODEX_SANDBOX"):
+                    "CODEX_SANDBOX", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
+                    "ANTIGRAVITY_APP_DATA_DIR", "JETSKI_APP_DATA_DIR"):
             if key in os.environ:
                 self._cleared_env[key] = os.environ.pop(key)
         self._orig = (pins.PINS_DIR, pins.TASKS_DIR, pins.ASSETS_DIR)
@@ -5416,7 +5417,7 @@ class TestMarkdownDocumentImageImport(PinsTestCase):
         self.assertIn('if(!tools.length)return false;', html)
         self.assertIn('const noTools=needsTool&&availableTools.length===0;', html)
         self.assertIn('未检测到可用的 AI 工具', html)
-        self.assertIn('本机没有找到 Claude Code、Codex 或 trae-cli 的可执行文件。安装其一后回到这里启动。', html)
+        self.assertIn('本机没有找到 Claude Code、Codex、trae-cli 或 Antigravity CLI 的可执行文件。安装其一后回到这里启动。', html)
         self.assertIn('.launch-panel.pending .launch-mark{background:#4968e8}', html)
 
     def test_card_tool_picker_uses_action_focus_instead_of_selected_value(self):
@@ -12833,7 +12834,7 @@ class TestAgentTools(PinsTestCase):
         registry = {key: {"find_exe": lambda key=key: key != "codex-cli"}
                     for key in pins.AGENT_TOOLS}
         with mock.patch.object(pins, "AGENT_TOOLS", registry):
-            self.assertEqual(pins.agent_available_tools(), ["claude-code-cli", "trae-cli"])
+            self.assertEqual(pins.agent_available_tools(), ["claude-code-cli", "trae-cli", "agy-cli"])
 
     def test_agent_tool_cache_zero_expiry_failure_and_refresh(self):
         cache = pins.AgentToolCache()
@@ -18732,7 +18733,7 @@ class TestSystemDiagnostics(PinsTestCase):
         self.assertEqual([c["cat"] for c in env], ["ai", "term", "browser", "base"])
         self.assertTrue(all(c["state"] == "ok" for c in env))
         rows = {r["key"]: r for c in env for r in c["items"]}
-        self.assertEqual(set(rows), {"claude-code-cli", "codex-cli", "trae-cli", "ghostty", "git", "python", "macos", "chrome-headless-shell", "cdp-driver"})
+        self.assertEqual(set(rows), {"claude-code-cli", "codex-cli", "trae-cli", "agy-cli", "ghostty", "git", "python", "macos", "chrome-headless-shell", "cdp-driver"})
         self.assertEqual(rows["python"]["version"], pins.platform.python_version())
         with mock.patch.object(pins.os.path, "isdir", return_value=True) as isdir, \
                 mock.patch.object(pins, "_diag_automation_permission", return_value=None), \
@@ -18742,9 +18743,9 @@ class TestSystemDiagnostics(PinsTestCase):
         self.assertNotIn(mock.call(pins.TERMINAL_APP), version.call_args_list)
 
     def test_environment_missing_optional_ai_does_not_raise_alarm(self):
-        cat = self.environment(missing=("codex-cli", "trae-cli"))[0]
+        cat = self.environment(missing=("codex-cli", "trae-cli", "agy-cli"))[0]
         self.assertEqual(cat["state"], "ok")
-        self.assertEqual([r["state"] for r in cat["items"]], ["ok", "off", "off"])
+        self.assertEqual([r["state"] for r in cat["items"]], ["ok", "off", "off", "off"])
 
     def test_environment_missing_claude_disables_title_generation(self):
         cat = self.environment(missing=("claude-code-cli",))[0]

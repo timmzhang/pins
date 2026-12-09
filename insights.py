@@ -8,7 +8,9 @@ import threading
 from collections import Counter, defaultdict
 
 TOOL_ALIASES = {"claude-code": "claude-cli", "claude-code-cli": "claude-cli",
-                "claude-code-desktop": "claude-desktop", "traex": "trae-cli", "traecli": "trae-cli"}
+                "claude-code-desktop": "claude-desktop", "traex": "trae-cli", "traecli": "trae-cli",
+                "agy": "agy-cli", "antigravity": "agy-cli", "antigravity-cli": "agy-cli",
+                "antigravity-desktop": "agy-desktop"}
 ACTIVITY_EVENTS = {"start", "resume", "switch", "move", "done", "delivery", "milestone"}
 # 事件首行：可选来源 + 类型 + 可选详情。done / archived 和旧版 start 本来就没有详情，
 # 必须与带 ``·`` 的形式同样识别，否则真实存在的开工记录会被统计漏掉。

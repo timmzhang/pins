@@ -179,10 +179,11 @@ def run(pins, args):
     for tool, path in result["links"].items():
         print("{}：{} -> {}".format(tool, path, result["shared"]))
     print("Codex 同时可直接扫描 ~/.agents/skills；可用 --codex-skills-dir 指定实际目录。")
-    for tool, key in (("Claude Code", "claude-code-cli"), ("Codex", "codex-cli"), ("TRAE CLI", "trae-cli")):
+    for tool, key in (("Claude Code", "claude-code-cli"), ("Codex", "codex-cli"),
+                      ("TRAE CLI", "trae-cli"), ("Antigravity CLI", "agy-cli")):
         found, _ = pins.probe_agent_cli(key)
         print("{}：{}".format(tool, found or "未在 PATH 发现，请先安装并登录"))
-    print("TRAE CLI 通过 ~/.agents/skills 发现共享 Skill；请在 CLI 中核对实际加载。")
+    print("TRAE CLI 与 Antigravity CLI 可通过 ~/.agents/skills 发现共享 Skill；请在 CLI 中核对实际加载。")
     hook_commands = None
     if args.claude_hooks:
         if os.environ.get("PINS_SKIP_CLAUDE_HOOK_INSTALL") == "1":

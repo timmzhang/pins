@@ -12,7 +12,7 @@ description: 跨 AI 工具的持久化任务管理。用户想查看/新增/讨�
 用户明确要求`start <id>`时，先按本节完成绑定。不要在绑定前整份读取完整工作约定、技术文档或历史讨论；必要的身份、目标和工作区检查仍保留。
 
 1. 执行`pins show <id>`核对任务标题、项目和用户要求。仓库与实际目标不一致时停止说明；任务仍是灵感时不能直接启动。
-2. 使用当前工具身份绑定：`pins start <id> --tool codex-cli --auto-worktree`。Claude用`claude-code-cli`，TRAE用`trae-cli`。已确立为Host、branch为空的任务改用`--host --repo <原目录>`，不擅自转为独立worktree。不猜session id，沿用环境识别。
+2. 使用当前工具身份绑定：`pins start <id> --tool codex-cli --auto-worktree`。Claude用`claude-code-cli`，TRAE用`trae-cli`，Antigravity用`agy-cli`。已确立为Host、branch为空的任务改用`--host --repo <原目录>`，不擅自转为独立worktree。不猜session id，沿用环境识别。
 3. 命令成功后，后续工具的工作目录立即切到输出的任务worktree；在会话中给出CLI打印的任务链接。`doing`状态和thread被发现都不等于已完成本次绑定。
 4. 绑定完成后，再读取[完整工作约定](docs/agent-guide.md)中本任务相关章节、任务描述和补充，开始业务分析。长技术文档按需读取。不得只报已启动就结束，也不跳过适用的检查与验证要求。
 
