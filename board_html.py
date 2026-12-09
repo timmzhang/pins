@@ -2497,15 +2497,10 @@ function toolLabel(t){return TOOL_LBL[t]||t;}
 const TOOL_ICON_FILE={"claude-code-cli":"claude","claude-code":"claude","codex-cli":"codex",
   "trae-cli":"trae","traex":"trae","traecli":"trae",
   "agy-cli":"agy","agy-desktop":"agy","agy":"agy","antigravity":"agy","antigravity-cli":"agy"};
-const TOOL_DATA_ICON={
-  agy:"data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4f6ef7"/><path d="M12 5.5 6.4 18.2h2.8l1.2-2.9h3.2l1.2 2.9h2.8L12 5.5Zm-.8 7.5.8-2.2.8 2.2h-1.6Z" fill="#fff"/></svg>'),
-};
-function toolIconSrc(name){return TOOL_DATA_ICON[name]||(name?`/icons/${name}.png`:"");}
 function toolPickImg(t){
   const s=(t||"").toLowerCase();
   const f=TOOL_ICON_FILE[t]||(s.includes("claude")?"claude":s.includes("codex")?"codex":(s==="agy"||s.startsWith("agy-")||s.includes("antigravity"))?"agy":"");
-  const src=toolIconSrc(f);
-  return src?`<img class="tool-pick-img" src="${src}" alt="">`:"";
+  return f?`<img class="tool-pick-img" src="/icons/${f}.png" alt="">`:"";
 }
 function toolPickLabel(t){return toolPickImg(t)+esc(toolLabel(t));}
 // 筛选器记忆：变量本身是内存态，另存一份到 localStorage，刷新/重开浏览器不丢；URL 参数优先于记忆值
@@ -2618,8 +2613,7 @@ function toolChip(owner){
   const t=parseTool(owner);
   if(!t) return "";
   const sfc=t.surface?SURFACE_ICON[t.surface]:"";
-  const src=t.brand&&TOOL_IMG[t.brand]?toolIconSrc(TOOL_IMG[t.brand]):"";
-  const brd=src?`<img class="tbimg" src="${src}" alt="">`:"";
+  const brd=(t.brand&&TOOL_IMG[t.brand])?`<img class="tbimg" src="/icons/${TOOL_IMG[t.brand]}.png" alt="">`:"";
   const sl=t.surface==="desktop"?"桌面端":(t.surface==="cli"?"CLI":"");
   if(!sfc&&!brd) return "";
   const tip=(t.label||owner)+(sl?" · "+sl:"");
@@ -7229,8 +7223,7 @@ function chatUserLines(text){
 }
 function chatBotIcon(tool){
   const t=parseTool(tool);
-  const src=t&&t.brand&&TOOL_IMG[t.brand]?toolIconSrc(TOOL_IMG[t.brand]):"";
-  const img=src?`<img src="${src}" alt="">`:"";
+  const img=t&&t.brand&&TOOL_IMG[t.brand]?`<img src="/icons/${TOOL_IMG[t.brand]}.png" alt="">`:"";
   return img||IC_ROLE_BOT;
 }
 function renderChatTurn(t){

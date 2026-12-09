@@ -3753,9 +3753,16 @@ def _agy_user_text(content):
     return _AGY_META_BLOCK_RE.sub("", text).strip()
 
 
-def _agy_chat_messages(path, start_offset=0, end_offset=None):
-    """Antigravity transcript jsonl → 与 rollout/claude 同构的消息列表。"""
-    messages, info = [], {"compacted": 0}
+def _agy_chat_messages(path, start_offset=0, end_offset=None, initial_turn=""):
+    """Antigravity transcript jsonl → 与 rollout 同构的消息列表。
+
+    ``USER_INPUT``（``USER_EXPLICIT``）开启新回合（``turn = step-<N>``）；
+    不带 ``tool_calls`` 且状态完成的 ``PLANNER_RESPONSE`` 标记该回合结束，
+    因此进行中的任务无需依赖 mtime 静默窗口即可即时同步已结束回合。
+    """
+    messages, info = [], {"compacted": 0, "completed_turns": set()}
+    turn = initial_turn
+    info["end_turn"] = turn
     try:
         with open(path, "rb") as fh:
             for offset, raw in _chat_source_lines(fh, start_offset, end_offset, info):
@@ -3771,18 +3778,24 @@ def _agy_chat_messages(path, start_offset=0, end_offset=None):
                     text = _agy_user_text(event.get("content"))
                     if not text or _chat_is_injected_user_text(text):
                         continue
-                    role = "user"
+                    step = event.get("step_index")
+                    turn = "step-{}".format(step if step is not None else offset)
+                    info["end_turn"] = turn
+                    messages.append({"ts": str(event.get("created_at") or ""),
+                                     "role": "user", "text": text, "images": [],
+                                     "turn": turn, "_offset": offset,
+                                     "_end_offset": info["end_offset"]})
                 elif etype == "PLANNER_RESPONSE" and source == "MODEL":
                     text = str(event.get("content") or "").strip()
+                    has_tools = bool(event.get("tool_calls"))
+                    if not has_tools and event.get("status", "DONE") == "DONE" and turn:
+                        info["completed_turns"].add(turn)
                     if not text:
                         continue
-                    role = "assistant"
-                else:
-                    continue
-                messages.append({"ts": str(event.get("created_at") or ""),
-                                 "role": role, "text": text, "images": [],
-                                 "turn": "", "_offset": offset,
-                                 "_end_offset": info["end_offset"]})
+                    messages.append({"ts": str(event.get("created_at") or ""),
+                                     "role": "assistant", "text": text, "images": [],
+                                     "turn": turn, "_offset": offset,
+                                     "_end_offset": info["end_offset"]})
     except OSError as exc:
         info["error"] = str(exc)
         return [], info
@@ -3952,7 +3965,7 @@ def _chat_drop_open_turns(entries, source, info, path):
     session 没有，只在文件最近仍在写入时丢掉最后一轮（说明多半还在回合中），
     回合真正结束由 Stop hook 补齐。
     """
-    if source in ("claude", "agy"):
+    if source == "claude":
         try:
             active = time.time() - os.path.getmtime(path) < _CHAT_CLAUDE_ACTIVE_SECONDS
         except OSError:
@@ -4093,7 +4106,9 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
     if source == "claude":
         messages, info = _claude_chat_messages(path, offset, identity["size"])
     elif source == "agy":
-        messages, info = _agy_chat_messages(path, offset, identity["size"])
+        messages, info = _agy_chat_messages(path, offset, identity["size"], turn)
+        if valid and old.get("completed"):
+            info["completed_turns"].add(turn)
     else:
         messages, info = _rollout_chat_messages(path, offset, identity["size"], turn)
         if valid and old.get("completed"):
@@ -4106,7 +4121,8 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
         if source == "claude":
             part, pinfo = _claude_chat_messages(path, span["start"], span["end"])
         elif source == "agy":
-            part, pinfo = _agy_chat_messages(path, span["start"], span["end"])
+            part, pinfo = _agy_chat_messages(path, span["start"], span["end"], span["turn"])
+            info["completed_turns"] |= pinfo["completed_turns"]
         else:
             part, pinfo = _rollout_chat_messages(path, span["start"], span["end"], span["turn"])
             info["completed_turns"] |= pinfo["completed_turns"]
@@ -4132,7 +4148,7 @@ def _chat_collect_delta(tool, sid, source, path, old, parent_prints,
     # 手动全量可以展示未结束回合，但仍保留该区间供以后同步；Claude Stop 是
     # 唯一显式确认末轮结束的入口，complete_only=False 的自动同步可以推进到 EOF。
     pending = []
-    if source in ("claude", "agy"):
+    if source == "claude":
         active = time.time() - identity["mtime_ns"] / 1e9 < _CHAT_CLAUDE_ACTIVE_SECONDS
         last_say = max((i for i, m in enumerate(kept) if m["role"] == "user"), default=None)
         if active and last_say is not None and (complete_only or not incremental):
@@ -4276,7 +4292,7 @@ def _chat_pull_sync(tid, meta):
         stat = os.stat(path)
     except OSError:
         return
-    quiet = (_chat_source_for_tool(meta.get("owner_tool")) in ("claude", "agy")
+    quiet = (_chat_source_for_tool(meta.get("owner_tool")) == "claude"
              and time.time() - stat.st_mtime >= _CHAT_CLAUDE_ACTIVE_SECONDS)
     key = (path, stat.st_ino, stat.st_size, stat.st_mtime_ns, quiet)
     if _CHAT_PULL_SEEN.get(tid) == key:
@@ -7643,7 +7659,7 @@ def _worktree_in_use(wt, ignore_task_preview=False):
 # 会话类进程名：Agent 本体即使脱离终端（Codex app-server 以 start_new_session
 # 启动、没有控制终端）也绝不能被当成残留后台进程结束。
 WORKTREE_SESSION_EXE_NAMES = frozenset((
-    "claude", "codex", "traecli", "traex", "trae", "trae-cli", "agy"))
+    "claude", "codex", "traecli", "traex", "trae", "trae-cli", "agy", "antigravity"))
 WORKTREE_HOLDER_TERM_WAIT = 3.0
 WORKTREE_HOLDER_KILL_WAIT = 1.0
 
@@ -12242,9 +12258,10 @@ def detect_surface(base=""):
         return "cli"
     if base == "agy":
         app_dir = os.path.basename((env.get("ANTIGRAVITY_APP_DATA_DIR") or "").rstrip("/"))
-        if app_dir == "antigravity-cli":
+        jetski_dir = os.path.basename((env.get("JETSKI_APP_DATA_DIR") or "").rstrip("/"))
+        if app_dir == "antigravity-cli" or jetski_dir == "antigravity-cli":
             return "cli"
-        if env.get("JETSKI_APP_DATA_DIR") or app_dir in ("antigravity", "antigravity-ide"):
+        if app_dir in ("antigravity", "antigravity-ide") or jetski_dir in ("antigravity", "antigravity-ide"):
             return "desktop"
     for k in ("CLAUDE_DESKTOP", "CODEX_DESKTOP", "PINS_DESKTOP"):
         if env.get(k):
@@ -14222,7 +14239,7 @@ def _sys_load_str():
         out = subprocess.run(["ps", "-ax", "-o", "command="],
                              capture_output=True, text=True, timeout=1).stdout
         counts = {"claude": 0, "codex": 0, "traex": 0, "agy": 0}
-        aliases = {"traecli": "traex", "trae-cli": "traex"}
+        aliases = {"traecli": "traex", "trae-cli": "traex", "antigravity": "agy"}
         for line in out.splitlines():
             line = line.strip()
             if not line:

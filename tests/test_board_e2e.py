@@ -2662,7 +2662,7 @@ if __name__ == "__main__":
             self.assertEqual(state["items"][2]["text"], "trae-cli")
             self.assertEqual(state["items"][2]["icon"], "/icons/trae.png")
             self.assertEqual(state["items"][3]["text"], "Antigravity CLI")
-            self.assertTrue(state["items"][3]["icon"].startswith("data:image/svg+xml,"))
+            self.assertEqual(state["items"][3]["icon"], "/icons/agy.png")
             self.assertNotIn("traex-cli", json.dumps(state, ensure_ascii=False))
             self.assertGreater(state["rect"]["width"], 200)
             self.assertGreater(state["rect"]["height"], 100)
