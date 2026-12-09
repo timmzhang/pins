@@ -10,11 +10,11 @@ Pins 管理从灵感到归档的工作流，开发仍在你自己的 Agent CLI �
 
 下面用两轮 Agent CLI 对话演示一次交付。输入 `$pins start p-310b` 后，Agent 接手调整搜索结果数量的任务，并在开发结束时给出方案和 diff 供审阅。确认后输入「结束任务」，即可看到合并结果和任务状态。
 
-<img src="docs/img/readme/agent-session.png" width="800" alt="Agent CLI 两轮对话示例，从启动任务、审阅文档和 diff 到确认完成">
+![Agent CLI 两轮对话示例，从启动任务、审阅文档和 diff 到确认完成](docs/img/readme/agent-session.png)
 
 ### 支持的 AI 工具
 
-<img src="docs/img/readme/agent-cli-badges.png" width="404" alt="Codex CLI、Claude Code CLI 和 TRAE CLI">
+![Codex CLI、Claude Code CLI、TRAE CLI 和 Antigravity CLI](docs/img/readme/agent-cli-badges-compact.png)
 
 ## 2. 核心功能介绍
 
@@ -58,13 +58,13 @@ Pins 管理从灵感到归档的工作流，开发仍在你自己的 Agent CLI �
 
 验收通过后，运行 `pins done <任务 ID>`，或把卡片从「进行中」拖到「完成」。收尾后再拖到「归档」。展开归档列仍可打开任务，回看交付摘要、文档和会话。
 
-<img src="docs/img/readme/archive.png" width="760" alt="看板中完成和归档两列的实际任务卡">
+![看板中完成和归档两列的实际任务卡](docs/img/readme/archive.png)
 
 ### 数据洞察
 
 打开「洞察」，按时间范围和仓库查看任务趋势、耗时、工具使用情况和交互轮次。需要排查启动或执行失败时，可以从看板右上角打开「系统诊断」查看环境自检和错误记录。
 
-<img src="docs/img/readme/insights.png" width="760" alt="洞察面板中的任务趋势、活跃日历和耗时统计">
+![洞察面板中的任务趋势、活跃日历和耗时统计](docs/img/readme/insights.png)
 
 ## 3. 安装和运行
 
