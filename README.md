@@ -58,21 +58,54 @@ Pins 管理从灵感到归档的工作流，开发仍在你自己的 Agent CLI �
 
 验收通过后，运行 `pins done <任务 ID>`，或把卡片从「进行中」拖到「完成」。收尾后再拖到「归档」。展开归档列仍可打开任务，回看交付摘要、文档和会话。
 
-<img src="docs/img/readme/archive.png" width="660" alt="看板中完成和归档两列的实际任务卡">
-
-[查看归档原图](docs/img/readme/archive.png)
+<img src="docs/img/readme/archive.png" width="760" alt="看板中完成和归档两列的实际任务卡">
 
 ### 数据洞察
 
 打开「洞察」，按时间范围和仓库查看任务趋势、耗时、工具使用情况和交互轮次。需要排查启动或执行失败时，可以从看板右上角打开「系统诊断」查看环境自检和错误记录。
 
-<img src="docs/img/readme/insights.png" width="680" alt="洞察面板中的任务趋势、活跃日历和耗时统计">
-
-[查看洞察原图](docs/img/readme/insights.png)
+<img src="docs/img/readme/insights.png" width="760" alt="洞察面板中的任务趋势、活跃日历和耗时统计">
 
 ## 3. 安装和运行
 
-[阅读安装、运行与卸载指南](docs/setup.md)
+### 安装
+
+需要 macOS、Python 3.9 或更新版本，以及 Git。使用 AI 工具启动任务前，先安装并登录对应的命令行工具（`codex`、`claude` 或 `traex`）。
+
+在终端运行下方命令，源码会安装到 `~/.local/share/pins`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/timmzhang/pins/main/install.sh | sh
+```
+
+如果希望自行选择源码存放位置，可以克隆后安装。已有本地克隆时，在仓库根目录运行 `sh install.sh` 即可。安装后的 `pins` 会使用这份源码，请保留目录。
+
+```sh
+git clone https://github.com/timmzhang/pins.git
+cd pins
+sh install.sh
+```
+
+### 运行
+
+安装后打开新终端，运行 `pins ui`，浏览器会打开看板。只想获取看板地址时，运行 `pins ui --no-open`。
+
+```sh
+pins ui
+```
+
+也可以直接在终端创建待办、查看任务列表。
+
+```sh
+pins backlog "我的第一个任务"
+pins list
+```
+
+运行 `pins help` 查看更多命令。
+
+### 卸载
+
+退出 Pins 会话和看板，在安装所用的源码目录运行 `sh uninstall.sh`。脚本会移除命令入口和已安装的工具接入，保留源码、任务、附件和对话。
 
 ## 4. 贡献与维护
 
