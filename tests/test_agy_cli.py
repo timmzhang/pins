@@ -59,11 +59,19 @@ class TestAgyCliIntegration(PinsTestCase):
             "ANTIGRAVITY_AGENT": "1",
             "ANTIGRAVITY_CONVERSATION_ID": "11111111-2222-3333-4444-555555555555",
             "ANTIGRAVITY_APP_DATA_DIR": "/Users/u/.gemini/antigravity-cli",
+            "JETSKI_APP_DATA_DIR": "antigravity-cli",
         }
         with mock.patch.dict(os.environ, cli_env, clear=True):
             self.assertEqual(pins.detect_tool(), "agy-cli")
             self.assertTrue(pins._in_ai_session())
             self.assertEqual(pins._current_session_id("agy-cli"), cli_env["ANTIGRAVITY_CONVERSATION_ID"])
+
+        # Even if only JETSKI_APP_DATA_DIR=antigravity-cli is present, keep cli surface.
+        with mock.patch.dict(os.environ, {
+            "ANTIGRAVITY_AGENT": "1",
+            "JETSKI_APP_DATA_DIR": "antigravity-cli",
+        }, clear=True):
+            self.assertEqual(pins.detect_tool(), "agy-cli")
 
         desktop_env = {
             "ANTIGRAVITY_AGENT": "1",
@@ -220,20 +228,27 @@ class TestAgyCliIntegration(PinsTestCase):
              "content": "<USER_REQUEST>\ntruncated\n</USER_REQUEST>"},
         ], filename="transcript.jsonl")
         full_path = self._write_transcript(self.agy_cli_dir, sid, [
-            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-09T01:00:00Z",
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+             "created_at": "2026-12-09T01:00:00Z", "status": "DONE",
              "content": "<USER_REQUEST>\n实现 agy-cli 支持\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"},
-            {"source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "created_at": "2026-12-09T01:00:00Z",
+            {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE",
+             "created_at": "2026-12-09T01:00:00Z", "status": "DONE",
              "content": "system snapshot"},
-            {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T01:00:01Z",
+            {"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+             "created_at": "2026-12-09T01:00:01Z", "status": "DONE",
              "tool_calls": [{"name": "read_file"}]},
-            {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T01:00:05Z",
+            {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
+             "created_at": "2026-12-09T01:00:05Z", "status": "DONE",
+             "tool_calls": [{"name": "edit_file"}],
              "content": "先检查 pins.py 入口。"},
-            {"source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-09T01:00:10Z",
+            {"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE",
+             "created_at": "2026-12-09T01:00:10Z", "status": "DONE",
              "content": "已完成实现并提交 abc1234。"},
-        ], filename="transcript_full.jsonl", age_seconds=300)
+        ], filename="transcript_full.jsonl", age_seconds=None)
         self.assertEqual(pins._agy_session_path(sid), full_path)
 
-        status, stats = pins.chat_sync_task(tid, "test-initial")
+        # Completed turn (final PLANNER_RESPONSE without tool_calls) syncs immediately without mtime wait.
+        status, stats = pins.chat_sync_task(tid, "test-initial", complete_only=True)
         self.assertEqual(status, "imported")
         self.assertEqual(stats["written"], 3)
         entries = pins.read_chat(tid)
@@ -243,35 +258,42 @@ class TestAgyCliIntegration(PinsTestCase):
             ("reply", "已完成实现并提交 abc1234。"),
         ])
 
-        # Append a second turn that is still active (fresh mtime): complete_only skips open turn.
+        # In-progress turn (only USER_INPUT + tool_calls PLANNER_RESPONSE) is held back under complete_only=True.
         with open(full_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({
-                "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "created_at": "2026-12-09T01:05:00Z",
+                "step_index": 5, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "created_at": "2026-12-09T01:05:00Z", "status": "DONE",
                 "content": "<USER_REQUEST>\n补一下单测\n</USER_REQUEST>",
             }, ensure_ascii=False) + "\n")
             fh.write(json.dumps({
-                "source": "MODEL", "type": "PLANNER_RESPONSE",
-                "created_at": "2026-12-09T01:05:04Z",
-                "content": "单测已全部通过。",
+                "step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-09T01:05:01Z", "status": "DONE",
+                "tool_calls": [{"name": "run_command"}],
+                "content": "正在跑单测。",
             }, ensure_ascii=False) + "\n")
-        status2, stats2 = pins.chat_sync_task(tid, "test-active", complete_only=True)
+        status2, stats2 = pins.chat_sync_task(tid, "test-open-turn", complete_only=True)
         self.assertEqual(stats2["written"], 0)
         self.assertEqual(len(pins.read_chat(tid)), 3)
 
-        # Once transcript becomes quiet, incremental sync commits the pending turn.
-        past = time.time() - 300
-        os.utime(full_path, (past, past))
-        status3, stats3 = pins.chat_sync_task(tid, "test-quiet", complete_only=True)
+        # Final PLANNER_RESPONSE without tool_calls closes the turn and commits immediately.
+        with open(full_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "step_index": 7, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-09T01:05:04Z", "status": "DONE",
+                "content": "单测已全部通过。",
+            }, ensure_ascii=False) + "\n")
+        status3, stats3 = pins.chat_sync_task(tid, "test-turn-done", complete_only=True)
         self.assertEqual(status3, "imported")
-        self.assertEqual(stats3["written"], 2)
+        self.assertEqual(stats3["written"], 3)
         self.assertEqual(pins.chat_say_count(tid), 2)
 
     def test_sys_load_and_worktree_session_protection_include_agy(self):
         self.assertIn("agy", pins.WORKTREE_SESSION_EXE_NAMES)
+        self.assertIn("antigravity", pins.WORKTREE_SESSION_EXE_NAMES)
         ps_out = "\n".join([
             "/opt/homebrew/bin/agy --resume abc",
-            "/Applications/Antigravity.app/Contents/MacOS/agy helper",
+            "/opt/homebrew/Caskroom/antigravity-cli/1.5.25/antigravity -i /pins",
+            "/Applications/Antigravity.app/Contents/MacOS/antigravity helper",
             "agy",
         ])
         fake = mock.Mock(stdout=ps_out)
@@ -279,11 +301,11 @@ class TestAgyCliIntegration(PinsTestCase):
                 mock.patch.object(pins.os, "getloadavg", return_value=(1.0, 2.0, 3.0)), \
                 mock.patch.object(pins, "_mem_pressure_str", return_value=""):
             line = pins._sys_load_str()
-        self.assertIn("agy_procs=2", line)
+        self.assertIn("agy_procs=3", line)
 
     def test_board_html_contains_agy_tool_mappings(self):
         html = pins.board_html.BOARD_HTML
         self.assertIn('"agy-cli":"Antigravity CLI"', html)
         self.assertIn('b==="agy"?"agy-cli":""', html)
         self.assertIn("'agy-cli':'#4f6ef7'", html)
-        self.assertIn("TOOL_DATA_ICON", html)
+        self.assertTrue(os.path.isfile(pins._resource_path("assets", "cli-icons", "agy.png")))

@@ -33,9 +33,9 @@ PDF.js viewer CSS 作容器作用域适配，补齐 QuickJS 上游原文许可�
 
 ## 工具名称与标识
 
-Claude、Codex、TRAE 及其标识归各自权利人所有，仅用于识别用户选择的工具，不表示这些厂商为 Pins 背书或与 Pins 存在合作关系。
+Claude、Codex、TRAE、Antigravity 及其标识归各自权利人所有，仅用于识别用户选择的工具，不表示这些厂商为 Pins 背书或与 Pins 存在合作关系。
 
-当前仓库的三张工具 PNG（`assets/cli-icons/claude.png`、`codex.png`、`trae.png`）由 AI 寻找后引入，原始下载来源未知；Git 记录未附再分发授权材料。三张图标及其现有引用保留，用于识别对应工具；其原始来源及使用、再分发依据未登记为已核验。品牌名称的归属说明不构成图标授权，自有 MIT 也不适用于这些品牌图形。含相同图形的文档配图适用相同的权利边界。
+当前仓库的四张工具 PNG（`assets/cli-icons/claude.png`、`codex.png`、`trae.png`、`agy.png`）中，前三张原始下载来源未知，`agy.png` 导出自本机 macOS `Antigravity.app` 图标资源；Git 记录均未附再分发授权材料。四张图标及其现有引用保留，用于识别对应工具；其使用、再分发依据未登记为已核验。品牌名称的归属说明不构成图标授权，自有 MIT 也不适用于这些品牌图形。含相同图形的文档配图适用相同的权利边界。
 
 核查入口：[Anthropic Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines)、[Claude Code 法律说明](https://code.claude.com/docs/en/legal-and-compliance)、[OpenAI Design Guidelines](https://openai.com/brand/)、[TRAE 服务条款](https://www.trae.ai/terms-of-service)。Anthropic 对标识使用要求事先批准；OpenAI 的使用许可受其品牌条款约束，并非可转授的 MIT 许可；本轮未取得 TRAE 条款的可核验相关正文。以上入口不代表已取得本项目所需许可。
 
