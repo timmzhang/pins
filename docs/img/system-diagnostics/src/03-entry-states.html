@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>系统诊断入口 · 三种状态</title>
+<link rel="stylesheet" href="_base.css">
+<style>
+  body{height:auto;background:#eceae5;padding:22px 24px}
+  .case{margin-bottom:26px}
+  .case:last-child{margin-bottom:0}
+  .case-label{font-size:12px;color:var(--text-2);margin:0 0 7px 2px}
+  .case-label b{color:var(--fg);font-weight:600}
+  .frame{background:var(--bg);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .frame header{border-bottom:none}
+  .zoom{display:flex;align-items:center;gap:16px;margin-top:14px;padding-left:2px;min-height:66px}
+  .zoom .z{transform:scale(2.2);transform-origin:left center;margin-right:44px}
+  .zoom .znote{font-size:12px;color:var(--text-2);line-height:1.6}
+  .zoom .znote code{font:11px ui-monospace,Menlo,monospace;background:var(--subtle);border-radius:5px;padding:1px 5px}
+  #svcDownBar{margin:0 18px 10px;background:#b45309;color:#fff;border-radius:10px;padding:9px 14px;font-size:12.5px;
+    box-shadow:0 6px 18px rgba(180,83,9,.24)}
+  #svcDownBar code{font-family:ui-monospace,Menlo,monospace;background:rgba(255,255,255,.18);padding:1px 6px;border-radius:5px}
+</style></head>
+<body>
+
+<div class="case">
+  <p class="case-label"><b>状态 1 · 一切正常</b>　—　灰色圆环、无红点。入口常驻，点开可看到全绿的自检结果</p>
+  <div class="frame"><header>
+    <h1>📌 Pins 看板</h1>
+    <div class="filter-pills"><span class="pill"><span class="pl">仓库</span><span class="pv">pins</span></span><span class="pill"><span class="pl">状态</span><span class="pv">全部</span></span></div>
+    <span class="filter-sep"></span>
+    <span class="pill" id="searchWrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>搜索 ID / 标题 / 内容</span>
+    <span class="spacer"></span><span id="gen">14:22 更新</span>
+    <button><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>刷新</button>
+
+    <span class="filter-sep"></span>
+
+    <button id="diagBtn" class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg></button>
+  </header></div>
+  <div class="zoom">
+    <span class="z"><span style="display:inline-flex"><button id="diagBtn" class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg></button></span></span>
+    <span class="znote">34×34 圆形按钮，与既有 <code>#filterMore</code> 同一度量；<br>图标 16px 心电线，与漏斗（筛选）在形上不撞</span>
+  </div>
+</div>
+
+<div class="case">
+  <p class="case-label"><b>状态 2 · 有未读问题</b>　—　圆环转琥红、右上角红点。红点只在有未读错误时出现，数的是错误数——警告不催人</p>
+  <div class="frame"><header>
+    <h1>📌 Pins 看板</h1>
+    <div class="filter-pills"><span class="pill"><span class="pl">仓库</span><span class="pv">pins</span></span><span class="pill"><span class="pl">状态</span><span class="pv">全部</span></span></div>
+    <span class="filter-sep"></span>
+    <span class="pill" id="searchWrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>搜索 ID / 标题 / 内容</span>
+    <span class="spacer"></span><span id="gen">14:22 更新</span>
+    <button><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>刷新</button>
+
+    <span class="filter-sep"></span>
+
+    <button id="diagBtn" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg><span id="diagBadge">2</span></button>
+  </header></div>
+  <div class="zoom">
+    <span class="z"><span style="display:inline-flex"><button id="diagBtn" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg><span id="diagBadge">2</span></button></span></span>
+    <span class="znote">红点复用 <code>#filterMoreBadge</code> 的尺寸与描边，只换底色为 <code>--alert</code>；<br>已读只关红点，按钮保持警示色——问题还在这件事不该被「已读」掩盖</span>
+  </div>
+</div>
+
+<div class="case">
+  <p class="case-label"><b>状态 3 · 与既有服务失联条的分工</b>　—　失联条继续独立常驻（它讲的是「当前页面已经不可信」）；诊断入口只管已发生的错误与环境，两者不互相取代</p>
+  <div class="frame"><header>
+    <h1>📌 Pins 看板</h1>
+    <div class="filter-pills"><span class="pill"><span class="pl">仓库</span><span class="pv">pins</span></span><span class="pill"><span class="pl">状态</span><span class="pv">全部</span></span></div>
+    <span class="filter-sep"></span>
+    <span class="pill" id="searchWrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>搜索 ID / 标题 / 内容</span>
+    <span class="spacer"></span><span id="gen">14:22 更新</span>
+    <button><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>刷新</button>
+
+    <span class="filter-sep"></span>
+
+    <button id="diagBtn" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 5 12L17 12h4"/></svg><span id="diagBadge">2</span></button>
+  </header>
+  <div style="padding-top:12px"><div id="svcDownBar">⚠️ 看板服务已失联——当前页面只是数据快照，新建 / 拖拽 / 编辑都不会生效。请在终端重新运行 <code>pins ui</code>，服务恢复后此提示会自动消失。</div></div>
+  </div>
+</div>
+
+</body></html>
