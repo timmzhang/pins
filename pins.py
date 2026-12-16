@@ -17987,7 +17987,7 @@ def _codex_should_yield_binding(bound_session, session):
 def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
                                 stop_event, resume_session="", persist_discovered=False,
                                 launch_id="", baseline_ready=True,
-                                done_title_ready=None):
+                                done_title_ready=None, shared=None):
     """发现/绑定本次 Codex thread，并持续把 Pins 状态与标题同步过去。
 
     新建与切换空会话没有首条 ``pins start``，因此不能只等任务文件变化。控制器
@@ -18005,7 +18005,7 @@ def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
     # 120 秒每 0.5 秒查一次，之后降到 2 秒。
     loop_started = time.time()
     baseline_sessions = set(baseline_sessions or ())
-    bound_session = resume_session or None
+    bound_session = None if shared is not None else (resume_session or None)
     watch_fork = bool(resume_session)
     last_name = None
     last_declared_thread = None
@@ -18026,12 +18026,26 @@ def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
             _ui_log("codex-thread-superseded", "id={} owner={} session={} shell={}".format(
                 tid, owner, session, bound_session))
             return
-        if session and session not in baseline_sessions:
+        if shared is not None:
+            # Same-cwd threads on other connections are never candidates.
+            if not shared.session:
+                continue
+            if bound_session != shared.session:
+                bound_session = shared.session
+                last_name = None
+                if persist_discovered and session != bound_session:
+                    _bind_codex_task_session(tid, bound_session)
+                    session = bound_session
+            if (session == bound_session and launch_id
+                    and (resume_session or session not in baseline_sessions)):
+                _finish_launch(tid, launch_id)
+                launch_id = ""
+        elif session and session not in baseline_sessions:
             if bound_session != session:
                 bound_session = session
             if launch_id:
                 _finish_launch(tid, launch_id)
-        if (bound_session is None or watch_fork) and time.time() >= next_discovery:
+        if shared is None and (bound_session is None or watch_fork) and time.time() >= next_discovery:
             slow_poll = bound_session or time.time() - loop_started >= 120
             next_discovery = time.time() + (2.0 if slow_poll else 0.5)
             try:
@@ -18089,6 +18103,9 @@ def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
                 # 进程祖先链这些会在沙箱里失效的推断信号。
                 if _write_codex_controller_thread(socket_path, bound_session):
                     last_declared_thread = bound_session
+            if shared is not None and persist_discovered and session != bound_session:
+                # A later controller or manual switch superseded this binding.
+                return
             if persist_discovered and session != bound_session:
                 if _codex_should_yield_binding(bound_session, session):
                     _ui_log("codex-thread-yield", "id={} session={} shell={}".format(
@@ -18578,7 +18595,7 @@ def _wait_resume_bootstrap(proc, timeout=None):
     return None
 
 
-def _settle_resume_launch(tid, launch_id, proc, capture=None):
+def _settle_resume_launch(tid, launch_id, proc, capture=None, defer_failure=False):
     """恢复的成功事实 = 进程活过 bootstrap；启动阶段就非零退出一律记失败。
 
     恢复没有 ``pins start`` 握手可等，``Popen`` 成功也不代表恢复成功：Claude 的
@@ -18591,6 +18608,8 @@ def _settle_resume_launch(tid, launch_id, proc, capture=None):
     with _launch_phase(tid, launch_id, "resume-observation"):
         early_rc = _wait_resume_bootstrap(proc, timeout)
     if early_rc:
+        if defer_failure:  # Codex controller decides whether to reconnect before publishing failure.
+            return False
         detail = (_codex_launch_error(early_rc, capture.finish(), "resume")
                   if capture is not None else _resume_bootstrap_error(tid, early_rc))
         _fail_launch(tid, launch_id, detail)
@@ -19077,6 +19096,211 @@ class _CodexStderrCapture:
         return self.tail.decode("utf-8", "replace")
 
 
+def _codex_daemon_socket():
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    return os.path.join(home, "app-server-control", "app-server-control.sock")
+
+
+def _probe_codex_daemon(path):
+    """Only borrow an existing, responsive local server. Never start or stop it."""
+    info = os.stat(path)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("invalid local daemon socket")
+    with _ws_connect_unix(path, timeout=2) as sock:
+        for request in (
+            {"method": "initialize", "id": 1, "params": {"clientInfo": {
+                "name": "pins", "title": "Pins", "version": "1"}}},
+            {"method": "initialized", "params": {}},
+            {"method": "account/read", "id": 2, "params": {"refreshToken": False}},
+        ):
+            _ws_send(sock, json.dumps(request))
+            if "id" not in request:
+                continue
+            while True:
+                msg = json.loads(_ws_recv_text(sock))
+                if msg.get("id") == request["id"]:
+                    break
+            result = msg.get("result") or {}
+            if request["id"] == 1:
+                version = re.search(r"codex-tui/(\d+)\.(\d+)", result.get("userAgent", ""))
+                if not version or tuple(map(int, version.groups())) < (0, 178):
+                    raise ValueError("unsupported daemon")
+            elif not result.get("account"):
+                raise ValueError("account unavailable")
+        _ws_send(sock, b"", opcode=8)
+
+
+def _codex_relay_header(src, dst):
+    # Forward the original HTTP upgrade, including the client's WebSocket key.
+    header = bytearray()
+    while not header.endswith(b"\r\n\r\n"):
+        if len(header) >= 16384:
+            raise ValueError("oversized upgrade")
+        header.extend(_recv_exact(src, 1))
+    dst.sendall(header)
+
+
+def _codex_relay_frame(src, dst, client, transform):
+    first, second = _recv_exact(src, 2)
+    opcode = first & 15
+    if not first & 128 or first & 112 or bool(second & 128) != client:
+        raise ValueError("unsupported WebSocket framing")
+    size = second & 127
+    ext = _recv_exact(src, {126: 2, 127: 8}.get(size, 0))
+    if ext:
+        size = int.from_bytes(ext, "big")
+    if size > 64 * 1024 * 1024:
+        raise ValueError("oversized frame")
+    mask = _recv_exact(src, 4) if client else b""
+    data = _recv_exact(src, size)
+    if opcode == 1 and transform:
+        raw = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if client else data
+        message = json.loads(raw)
+        if transform(message):
+            _ws_send(dst, json.dumps(message, ensure_ascii=False))
+            return True
+    dst.sendall(bytes((first, second)) + ext + mask + data)
+    return opcode != 8
+
+
+class _CodexShared:
+    """Per-terminal Unix socket. Only the daemon owns the backend and its children."""
+    def __init__(self, path, upstream, wt, context):
+        self.wt = os.path.abspath(wt)
+        self.roots = _codex_writable_dirs(wt)
+        self.approval = _codex_approval_policy()
+        self.context = context
+        self.session = ""
+        self.failure = ""
+        self.expected_resume = ""
+        self.upstream = upstream
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.listener.bind(path)
+            os.chmod(path, 0o600)
+            self.listener.listen(16)
+            self.listener.settimeout(0.25)
+            threading.Thread(target=self._accept, daemon=True).start()
+        except BaseException:
+            self.listener.close()
+            raise
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._relay, args=(client,), daemon=True).start()
+
+    def _prepare(self, msg):
+        if msg.get("method") not in ("thread/start", "thread/resume", "thread/fork"):
+            return False
+        params = msg.get("params") or {}
+        if params.get("ephemeral"):
+            return False
+        cwd = params.get("cwd") or self.wt
+        if os.path.realpath(cwd) != os.path.realpath(self.wt):
+            raise ValueError("unexpected task directory")
+        params.update(cwd=self.wt, sandbox="workspace-write")
+        if self.approval:
+            params["approvalPolicy"] = self.approval
+        if self.context and msg["method"] == "thread/start":
+            params["developerInstructions"] = self.context
+        config = params.get("config") or {}
+        config["sandbox_workspace_write.network_access"] = True
+        config["sandbox_workspace_write.writable_roots"] = self.roots
+        params["config"] = config
+        msg["params"] = params
+        return True
+
+    def _bound(self, result):
+        policy = result.get("sandbox") or {}
+        actual = {os.path.realpath(p) for p in policy.get("writableRoots", [])}
+        required = {os.path.realpath(p) for p in self.roots}
+        thread = result.get("thread") or {}
+        if (not self.session and self.expected_resume and thread.get("id") != self.expected_resume):
+            self.failure = "常驻服务恢复的会话与目标不符，已阻止启动"
+            raise ValueError(self.failure)
+        if (policy.get("type") != "workspaceWrite" or not policy.get("networkAccess")
+                or actual != required or not thread.get("id")
+                or os.path.realpath(result.get("cwd") or "") != os.path.realpath(self.wt)
+                or (self.approval and result.get("approvalPolicy") != self.approval)):
+            self.failure = "常驻服务返回的目录或权限与任务不符，已阻止启动"
+            raise ValueError(self.failure)
+        self.session = thread["id"]
+
+    def _relay(self, client):
+        import select
+        pending = {}
+
+        def request(msg):
+            if self._prepare(msg):
+                pending[msg["id"]] = msg["method"]
+                return True
+            return False
+
+        def response(msg):
+            if "method" not in msg and msg.get("id") in pending:
+                method = pending.pop(msg["id"])
+                if "result" in msg and (not self.expected_resume or self.session or method == "thread/resume"):
+                    self._bound(msg["result"])
+            return False
+
+        with client, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as backend:
+            try:
+                client.settimeout(10)
+                backend.settimeout(10)
+                backend.connect(self.upstream)
+                _codex_relay_header(client, backend)
+                _codex_relay_header(backend, client)
+                while True:
+                    ready, _, _ = select.select([client, backend], [], [])
+                    for src in ready:
+                        outgoing = src is client
+                        if not _codex_relay_frame(src, backend if outgoing else client,
+                                                  outgoing, request if outgoing else
+                                                  (response if pending else None)):
+                            return
+            except ConnectionError:
+                pass
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                _ui_log("codex-relay-error", "type={}".format(type(exc).__name__))
+
+
+def _try_codex_shared(args, socket_path, wt):
+    if (os.environ.get("PINS_CODEX_SHARED") == "0"
+            or _codex_sandbox_mode(wt) != "workspace-write"):
+        return None
+    upstream = os.path.realpath(_codex_daemon_socket())
+    try:
+        _probe_codex_daemon(upstream)
+        context = _switch_session_context(args.id) if args.empty and not args.resume else ""
+        return _CodexShared(socket_path, upstream, wt, context)
+    except (OSError, ValueError, ConnectionError) as exc:
+        _ui_log("codex-private-fallback", "id={} type={}".format(args.id, type(exc).__name__))
+        return None
+
+
+def _codex_can_retry_routing(tid, launch_id, socket_path, rc, output):
+    """Only reconnect a TUI that failed before thread startup, never replay a turn."""
+    if rc != 1 or not launch_id:
+        return False
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output).strip()
+    if not re.search(
+            r"(?m)^Error: account/read failed(?: during TUI bootstrap)?: "
+            r"(?:account/read failed: )?workspace routing discovery timed out"
+            r" \(code -32603\)\Z", clean):
+        return False
+    meta, _ = read_task(tid)
+    return bool(meta and meta.get("launch_state") == "pending"
+                and meta.get("launch_id") == launch_id
+                and (meta.get("session_id") or "") == (meta.get("launch_session") or "")
+                and not _read_codex_controller_thread(socket_path))
+
+
 def _codex_launch_error(rc, output, action="execute"):
     """Human summary plus original stderr, using existing launch diagnostics."""
     # Strip CSI/OSC terminal controls before putting the original text in the UI.
@@ -19087,7 +19311,7 @@ def _codex_launch_error(rc, output, action="execute"):
     summary = "Codex {}失败（退出码 {}）".format(label, rc)
     if "workspace routing discovery timed out" in raw.lower():
         summary += ("：读取账号信息时，工作区路由发现超时。请检查网络和代理设置；"
-                    "Pins 启动的进程可能未使用终端中配置的代理。")
+                    "本次独立 Codex 服务未能及时完成账号路由查询。")
     elif raw:
         # Keep the actual cause visible even for errors we do not recognize.
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
@@ -19100,7 +19324,7 @@ def _codex_launch_error(rc, output, action="execute"):
 
 
 def cmd_codex_run(args):
-    """内部会话控制器：独占 app-server + 原生 spinner/thread 标题 + 退出态标题。
+    """内部会话控制器：共享或独占 app-server + 原生 spinner/thread 标题 + 退出态标题。
 
     ``--resume`` 恢复既有 thread；``--empty`` 新建空会话；两者都不注入任务 prompt。
     """
@@ -19115,6 +19339,7 @@ def cmd_codex_run(args):
     log_path = _runtime_log_path("codex-app-server.log")
     log = None
     server = None
+    shared = None
     stop_event = threading.Event()
     done_title_ready = threading.Event()
     renamer = None
@@ -19142,24 +19367,27 @@ def cmd_codex_run(args):
                 os.unlink(stale)
             except FileNotFoundError:
                 pass
-        log = open(log_path, "ab", buffering=0)
-        # 会话里执行的 ``pins start/done/rename`` 要直连本次控制器，与后台
-        # watcher 共用同一个 thread/name/set 通道。工具命令由 app-server 拉起，
-        # 所以这份 env 必须先给 app-server（见 _codex_session_env）。
+        # Shared servers retain their own environment. The controller thread file
+        # and CODEX_THREAD_ID identify the task for shell tools in that mode.
         env = _codex_session_env(socket_path, args.id)
         with _launch_phase(args.id, args.launch_id, "app-server-bootstrap"):
-            server = _start_codex_app_server(
-                exe, socket_path, log, wt, env,
-                _session_context_flags(args.id) if args.empty and not args.resume else None)
-            deadline = time.time() + 10
-            while time.time() < deadline and not os.path.exists(socket_path):
-                if server.poll() is not None:
-                    raise RuntimeError("Codex app-server 启动失败（见 {}）".format(log_path))
-                time.sleep(0.05)
-            if not os.path.exists(socket_path):
-                raise TimeoutError("Codex app-server 启动超时（见 {}）".format(log_path))
-            if _record_codex_instance(socket_path, server, wt):
-                reaper_lease = _start_codex_reaper(controller_dir)
+            shared = _try_codex_shared(args, socket_path, wt)
+            if shared is not None:
+                _ui_log("codex-shared", "id={}".format(args.id))
+            else:
+                log = open(log_path, "ab", buffering=0)
+                server = _start_codex_app_server(
+                    exe, socket_path, log, wt, env,
+                    _session_context_flags(args.id) if args.empty and not args.resume else None)
+                deadline = time.time() + 10
+                while time.time() < deadline and not os.path.exists(socket_path):
+                    if server.poll() is not None:
+                        raise RuntimeError("Codex app-server 启动失败（见 {}）".format(log_path))
+                    time.sleep(0.05)
+                if not os.path.exists(socket_path):
+                    raise TimeoutError("Codex app-server 启动超时（见 {}）".format(log_path))
+                if _record_codex_instance(socket_path, server, wt):
+                    reaper_lease = _start_codex_reaper(controller_dir)
         baseline_sessions = set()
         baseline_ready = True
         meta, _ = read_task(args.id)
@@ -19176,14 +19404,17 @@ def cmd_codex_run(args):
             with _launch_phase(args.id, args.launch_id, "resume-locate"):
                 args.resume = _codex_advance_resume_session(args.id, args.resume, wt)
             baseline_sessions.add(args.resume)
-        try:
-            with _launch_phase(args.id, args.launch_id, "thread-baseline"):
-                baseline_sessions.update(
-                    thread["id"] for thread in _codex_list_threads(socket_path, wt))
-        except Exception as e:
-            baseline_ready = False
-            _ui_log("codex-thread-baseline-fail",
-                    "id={} err={}".format(args.id, e))
+        if shared is not None:
+            shared.expected_resume = args.resume or ""
+        else:
+            try:
+                with _launch_phase(args.id, args.launch_id, "thread-baseline"):
+                    baseline_sessions.update(
+                        thread["id"] for thread in _codex_list_threads(socket_path, wt))
+            except Exception as e:
+                baseline_ready = False
+                _ui_log("codex-thread-baseline-fail",
+                        "id={} err={}".format(args.id, e))
         turn_watcher = threading.Thread(
             target=_watch_codex_chat_turns,
             args=(args.id, stop_event, done_title_ready),
@@ -19193,7 +19424,7 @@ def cmd_codex_run(args):
             target=_wait_and_name_codex_thread,
             args=(args.id, socket_path, wt, baseline_sessions, stop_event,
                   args.resume, bool(args.empty) or bool(args.resume),
-                  args.launch_id, baseline_ready, done_title_ready),
+                  args.launch_id, baseline_ready, done_title_ready, shared),
             daemon=True)
         renamer.start()
         # The app-server startup above leaves a final race window.  Recheck just
@@ -19217,14 +19448,39 @@ def cmd_codex_run(args):
             # Same ordering as ``cmd_agent_run``: write the controller receipt
             # before the child can complete its pins start / new-thread handshake.
             _mark_launch_controller_ready(args.id, args.launch_id)
-        with _launch_phase(args.id, args.launch_id, "tui-spawn"):
-            capture = _CodexStderrCapture()
-            proc = subprocess.Popen(command, cwd=wt, env=env, stderr=capture.writer)
-        _log_launch_milestone(args.id, args.launch_id, "tui-spawn")
-        if action == "resume":
-            _settle_resume_launch(args.id, args.launch_id, proc, capture=capture)
-        rc = _wait_for_tui_child(proc)
-        output = capture.finish()
+        for attempt in range(2):
+            started = time.monotonic()
+            with _launch_phase(args.id, args.launch_id, "tui-spawn"):
+                capture = _CodexStderrCapture()
+                proc = subprocess.Popen(command, cwd=wt, env=env, stderr=capture.writer)
+            _log_launch_milestone(args.id, args.launch_id, "tui-spawn")
+            if action == "resume" and shared is None:
+                settled = _settle_resume_launch(
+                    args.id, args.launch_id, proc, capture=capture, defer_failure=True)
+            rc = _wait_for_tui_child(proc)
+            output = capture.finish()
+            if shared is not None and shared.failure:
+                raise RuntimeError(shared.failure)
+            if (attempt or time.monotonic() - started > _CODEX_RESUME_BOOTSTRAP_SECONDS
+                    or (server is not None and server.poll() is not None)
+                    or (shared is not None and shared.session)
+                    or not _codex_can_retry_routing(
+                        args.id, args.launch_id, socket_path, rc, output)):
+                break
+            _ui_log("codex-routing-retry", "id={} launch={}".format(args.id, args.launch_id))
+            print("Pins：账号路由查询超时，正在重新连接本次 Codex 服务（仅重试一次）…",
+                  file=sys.stderr, flush=True)
+        if action == "resume" and shared is not None:
+            # The update prompt can outlive any timer. Only a validated RPC
+            # reply proves that the TUI actually recovered this thread.
+            if shared.session:
+                _finish_launch(args.id, args.launch_id)
+            else:
+                detail = (_codex_launch_error(rc, output, action) if rc
+                          else "Codex 已退出，尚未收到恢复会话的确认")
+                _fail_launch(args.id, args.launch_id, detail)
+        elif action == "resume" and not settled:
+            _fail_launch(args.id, args.launch_id, _codex_launch_error(rc, output, action))
         if action in ("execute", "restart"):
             detail = _codex_launch_error(rc, output, action) if rc else ""
             _finish_execute_process(args.id, args.launch_id, rc, detail)
@@ -19255,6 +19511,8 @@ def cmd_codex_run(args):
             turn_watcher.join(timeout=1)
         if renamer:
             renamer.join(timeout=1)
+        if shared is not None:
+            shared.listener.close()
         children = _codex_owned_children(server.pid, strict=False) if server else None
         if server and server.poll() is None:
             server.terminate()
@@ -19273,7 +19531,7 @@ def cmd_codex_run(args):
         shutil.rmtree(controller_dir, ignore_errors=True)
         if reaper_lease is not None:
             os.close(reaper_lease)
-        # TUI 和 App Server 均已退出，清理完成后再写最终静态标题。
+        # 只回收本控制器拥有的资源，常驻服务继续运行。
         _finish_agent_terminal(args.id, wt)
     raise SystemExit(rc)
 

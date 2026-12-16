@@ -1,6 +1,6 @@
 # Pins 技术方案：Agent 任务执行
 
-> 创建于 2026-07-11 09:39，最后更新于 2026-12-15 16:32。
+> 创建于 2026-07-11 09:39，最后更新于 2026-12-16 19:39。
 
 ## 方案摘要
 
@@ -134,6 +134,14 @@ Codex 项目信任与沙箱权限分别配置。只有启用 `codex_trust` 后�
 
 工具的网络请求仍可能受到宿主环境限制。推送失败时保留原始 Git 错误，明确区分网络故障、身份验证和合并冲突。
 
+## Codex 常驻服务复用
+
+默认情况下，`workspace-write` 任务先探测当前用户 `CODEX_HOME`（默认 `~/.codex`）中的 `app-server-control/app-server-control.sock`。要求本机同 UID 的 Unix socket、服务版本至少 0.178、`account/read` 可用。未满足条件、完全访问仓库或设置 `PINS_CODEX_SHARED=0` 时，沿用独立服务。Pins 不启动、升级、重启或接管常驻服务。
+
+每个控制器保留自己的 `control.sock`。共享模式下，该入口把终端的 WebSocket 请求转给常驻服务，按线程设置工作目录、可写目录、网络访问和显式批准策略。切换空会话时还传入任务说明。控制器在转交线程结果之前核对返回的权限和目录，首次恢复还核对目标 ID。条件不符时终止本次连接，避免在未知状态下再次发送任务。
+
+线程绑定仅使用本连接中创建、恢复和分叉请求的对应应答，不从同目录的其他会话推断。恢复等待目标线程确认，停留在 CLI 更新提示不算成功。新任务仍需 `pins start` 握手。工具通过 `CODEX_THREAD_ID` 与实例的线程文件识别控制器。退出只回收本地连接和实例目录。独立服务仍使用原有进程归属检查和清理流程。
+
 ## 任务启动与绑定
 
 终端启动只是链路的开始。Agent 进入会话后必须：
@@ -242,7 +250,7 @@ Pins 严格区分"建立会话"和"执行任务"：只有全新执行会自动�
 | 工具 | 注入方式 |
 |---|---|
 | Claude Code | `SessionStart` 在切换握手成功（`switched`）时返回 `hookSpecificOutput.additionalContext`；已绑定会话在 `/clear`、compact 后给一句简短提示，`resume` 不重复注入，未绑定会话仍输出 `{}` |
-| Codex CLI | `_codex-run --empty` 给本控制器独占的 app-server 追加 `-c developer_instructions=...`：TUI 经 `--remote` 新建 thread 时不传 `developerInstructions`，取 app-server 配置默认值（实测 0.155.1，真实 TUI 新建的 thread 首条 developer 消息即为该文本） |
+| Codex CLI | `_codex-run --empty` 在共享模式下按线程传入 `developerInstructions`，在独立模式下给 app-server 追加 `-c developer_instructions=...`：TUI 经 `--remote` 新建 thread 时不传 `developerInstructions`，取 app-server 配置默认值（实测 0.155.1，真实 TUI 新建的 thread 首条 developer 消息即为该文本） |
 | TRAE CLI | `_traex-run --empty` 同构处理（0.205.1 `config/read` 回显该配置项） |
 
 Codex / TRAE 控制器的会话环境同时补上 `PINS_TASK_ID`。全新执行已有 `$pins start` 首条消息、恢复的历史里已有任务上下文，这两条路径不注入。
@@ -274,7 +282,7 @@ flowchart LR
     G --> H[关闭重复窗口，只保留一个前端]
 ```
 
-- **Codex 恢复会 fork 出新 thread id**：Codex 在恢复的 TUI 里提交首条新消息时，不续写原 rollout，而是 fork 一个新 thread（新 rollout 的 `forked_from_id` 指向原 id），此后对话全部落在新 id 下。`_codex-run --resume` 的控制器因此在整个会话期间保持对同 cwd `thread/list` 的低频轮询（2 秒），出现基线（启动前快照 + 原 session id）以外的新顶层 thread 即视为本会话的延续：立即把任务 `session_id` 重绑到新 id、命名新 thread，并在进度日志落一条 `resume · 会话延续为新 thread：<新>（原 <旧>）`。这样下一次恢复才会拉起含最新对话的 fork，而不是回到 fork 前的旧会话。基线快照失败时，fork 监视会把首次成功列出的 threads 全部当作既有会话再开始监视，避免把恢复前就存在的旧 thread 误判成延续。
+- **Codex 恢复会 fork 出新 thread id**：Codex 在恢复的 TUI 里提交首条新消息时，不续写原 rollout，而是 fork 一个新 thread（新 rollout 的 `forked_from_id` 指向原 id），此后对话全部落在新 id 下。使用独立服务时，`_codex-run --resume` 的控制器因此在整个会话期间保持对同 cwd `thread/list` 的低频轮询（2 秒），出现基线（启动前快照 + 原 session id）以外的新顶层 thread 即视为本会话的延续：立即把任务 `session_id` 重绑到新 id、命名新 thread，并在进度日志落一条 `resume · 会话延续为新 thread：<新>（原 <旧>）`。这样下一次恢复才会拉起含最新对话的 fork，而不是回到 fork 前的旧会话。基线快照失败时，fork 监视会把首次成功列出的 threads 全部当作既有会话再开始监视，避免把恢复前就存在的旧 thread 误判成延续。
 
 #### 脱管 fork：用户自行恢复的会话
 
@@ -362,13 +370,14 @@ grep launch-timing ~/.pins/.logs/ui.log* | grep -o 'scene=[a-z]* .*ready=[0-9.s-
 - `pending` 使用两阶段超时。终端侧控制器在 60 秒内没有出现（可用 `PINS_AGENT_LAUNCH_TIMEOUT` 调整，最小 5 秒），说明脚本可能悬空或终端命令没有执行；控制器已经出现、但注入的 `pins start` 仍未完成时，改用 600 秒握手上限（可用 `PINS_AGENT_HANDSHAKE_TIMEOUT` 调整）。这样 Codex thread 已建立、初始 prompt 仍在处理时不会被 60 秒门限误报为启动失败，同时真正卡死的会话仍会得到可重试错误。两类超时回写都校验 `launch_id`，不会覆盖成功握手或更新的一次重试。
 - `launch_state=error` 的卡片统一临时展示在「进行中」列，便于直接发现并点击重试；这只是看板归列，不修改任务真实生命周期（例如恢复失败的 `done` 任务仍保持 `done`）。失败角标存在时隐藏同卡的「新补充」徽标，避免同时出现两个行动信号；补充内容不丢失，启动错误清除、卡片回到真实完成列后照常显示。
 - Claude Code 等普通 CLI 由 `_agent-run` 作为轻量父进程承载；Codex 继续由 `_codex-run` 管理 App Server。两者都继承真实 TTY，并在全新执行或切换进程退出时检查相同 `launch_id` 是否仍为 pending：全新执行仍未经过 `pins start` 时写成「未建立任务会话」，切换仍未经过新 session 握手时写成「未建立切换后的新会话」。
+- **Codex 账号路由超时重试**：直接运行 Codex CLI 可能复用常驻服务。Pins 回退到独立 app-server 时，首次 `account/read` 可能等待约 15 秒后超时。若 TUI 在启动观察期内以退出码 1 结束，且末行明确为 `account/read` 的 `workspace routing discovery timed out (code -32603)`，控制器会检查原启动仍为 pending、会话未变、尚未记录本次 thread 且服务存活，然后以相同参数重连同一服务一次。保留原权限、工作目录及启动标识。重试期间不写入失败，最终仍按原握手或恢复规则结算。持续超时、取消或其他错误不会循环重试。
 - **Codex 原始启动错误透传**：`_codex-run` 对本次 TUI 的 stderr 做终端转发，标准输入、标准输出和控制终端保持原连接；stderr 原为 TTY 时使用 PTY 保留 `isatty` 和窗口尺寸（随 `SIGWINCH` 同步），非 TTY 时使用 pipe。仅在内存保留最后 20 KB，进程结束后回收，不从共享日志猜测任务归属。非零退出且尚未完成启动握手时，将中文摘要和去除 ANSI 控制序列的原始错误交给现有 `_fail_launch`，复用 `launch_error` / `launch_log_b64` 展示在卡片、详情和诊断面板；新建、重新执行与恢复共用此链路。`workspace routing discovery timed out` 提示“读取账号信息时，工作区路由发现超时，请检查网络和代理设置”，不能仅凭超时断言代理服务失效；未知错误保留原文和退出码，无输出时明确说明。正常退出但未绑定会话仍报告握手失败，已绑定会话后的退出不倒写启动失败。
 - 新的重试会覆盖 `launch_id`；旧终端迟到的失败回调因 token 不匹配被忽略，不能把新会话重新打回错误态。
 - Codex 环境缺少 `CODEX_THREAD_ID` 时，任务绑定回落到 worktree 和分支定位。
 
 ### Codex 控制器退出与孤立实例回收
 
-每个新启动的 Codex 控制器在 app-server 的 Unix socket 就绪后，于同一实例目录写入 `owner.json`：记录控制器与服务的 PID、UID、启动时间、可执行文件，以及服务的规范化工作目录。已有 `thread` 文件继续保存本实例的线程事实；回收不读取任务卡当前的 `owner_tool` 或 `session_id`，因此切换工具不会使旧实例丢失归属依据。
+使用独立服务的 Codex 控制器在 app-server 的 Unix socket 就绪后，于同一实例目录写入 `owner.json`：记录控制器与服务的 PID、UID、启动时间、可执行文件，以及服务的规范化工作目录。已有 `thread` 文件继续保存本实例的线程事实；回收不读取任务卡当前的 `owner_tool` 或 `session_id`，因此切换工具不会使旧实例丢失归属依据。
 
 控制器捕获 SIGHUP / SIGTERM，统一进入退出收尾：先结束仍存活的 TUI，再停止 watcher、app-server 和已核验归属的后代，最后清理实例目录。清理期间忽略重复退出信号，结束后恢复原处理器。原有 SIGINT / Ctrl+C 仍交给前台 TUI，保留原来的等待及终端输入排空逻辑。
 
