@@ -3079,10 +3079,7 @@ function toggleFilter(key){
     set:v=>{if(v==="__all")optionalOn.delete(key);else optionalOn.add(key);}};
 }
 const FILTERS={
-  repo:{label:"仓库",pinned:true,type:"select",get:()=>repoSel,set:v=>{
-    const changed=repoSel!==v;repoSel=v;
-    if(changed){delete colFolded.idea;localStorage.setItem("pins-col-folded",JSON.stringify(colFolded));}
-  },
+  repo:{label:"仓库",pinned:true,type:"select",get:()=>repoSel,set:v=>repoSel=v,
     opts:()=>[["__all","全部"],["__none","未分配"]].concat(DATA.repos.map(r=>[r,r])),
     // 灵感尚未绑定仓库，仓库筛选只约束普通任务；否则用户选中过仓库后会把灵感入口整体藏掉。
     test:(t,v)=>t.is_idea||(v==="__none"?!t.repo:t.repo===v)},
@@ -3679,16 +3676,9 @@ const IC_DCHEV='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stro
 // 灵感空态图标：剪贴板（常态）/ 落入托盘（拖入投放态）
 const IC_EMPTY_CLIP='<svg class="em-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/></svg>';
 const IC_DROP_IN='<svg class="em-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
-// 列折叠（仅 灵感/归档）：归档默认折叠；灵感在全部仓库下展开、具体仓库下折叠。
-// 灵感的手动覆盖只维持到下一次仓库筛选变化，避免永久偏离「收集 / 工作」两种模式。
+// 灵感和归档默认展开，分别记住上次手动选择。
 const FOLDABLE=new Set(["idea","archived"]);
 let colFolded={};try{colFolded=JSON.parse(localStorage.getItem("pins-col-folded")||"{}");}catch(e){colFolded={};}
-function isFolded(status,n){
-  if(!FOLDABLE.has(status))return false;
-  if(status in colFolded)return !!colFolded[status];
-  if(status==="idea")return repoSel!=="__all";
-  return status==="archived"||n===0;
-}
 function setFolded(status,v){
   colFolded[status]=v;
   localStorage.setItem("pins-col-folded",JSON.stringify(colFolded));
@@ -10516,9 +10506,8 @@ function render(){
   const colDefs=solo?DATA.cols.filter(([s])=>s===statusSel):DATA.cols;
   // 先把每列的可见卡片和折叠态算出来，再决定"整块重建"还是"只补差异"。
   const plan=colDefs.map(([status,label])=>{
-    // 所有任务都是一等卡片；有搜索命中的折叠列自动展开，没命中的折起。
     const items=DATA.tasks.filter(t=>cardColumnStatus(t)===status&&visible(t));
-    const folded=!solo&&(searchQ?!items.length&&FOLDABLE.has(status):isFolded(status,items.length));
+    const folded=!solo&&FOLDABLE.has(status)&&colFolded[status]===true;
     return {status,label,items,folded};
   });
   pruneCardCache();
@@ -10549,7 +10538,7 @@ function render(){
         fc.setAttribute("role","button");
         fc.insertAdjacentHTML("beforeend",`<button class="rail-add" type="button" title="记一条灵感">${IC_PLUS}</button>`);
         const expand=quick=>{
-          if(searchQ)setSearch("");
+          if(quick&&searchQ)setSearch("");
           setFolded("idea",false);
           if(quick){const body=document.querySelector('.col-body[data-status="idea"]');if(body)showIdeaQuickForm(body);}
         };

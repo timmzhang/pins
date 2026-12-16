@@ -797,7 +797,7 @@ class TestBoardCardDesignContract(unittest.TestCase):
         self.assertIn('background:var(--cardbg,var(--card))', html)
         self.assertIn('color-mix(in srgb,var(--ctone) 62%,transparent)', html)
 
-    def test_idea_column_uses_repo_driven_rail_without_moving_other_columns(self):
+    def test_edge_columns_use_saved_preferences_without_moving_other_columns(self):
         html = pins.board_html.BOARD_HTML
 
         self.assertIn('.edge-slot .col.folded{width:56px;height:100%', html)
@@ -805,9 +805,8 @@ class TestBoardCardDesignContract(unittest.TestCase):
         self.assertIn('class="fold-chev">${IC_DCHEV}</span>', html)
         self.assertIn('.s-idea .fold-btn svg{transform:rotate(-90deg)}', html)
         self.assertIn('.col.folded.s-idea .fold-chev svg{transform:rotate(90deg)}', html)
-        self.assertIn('if(status==="idea")return repoSel!=="__all";', html)
-        self.assertIn('const changed=repoSel!==v;repoSel=v;', html)
-        self.assertIn('if(changed){delete colFolded.idea;', html)
+        self.assertIn('const folded=!solo&&FOLDABLE.has(status)&&colFolded[status]===true;', html)
+        self.assertNotIn('delete colFolded.idea', html)
         self.assertIn('const canFold=!solo&&FOLDABLE.has(status);', html)
         self.assertNotIn('if(status==="idea"&&n>0)return false;', html)
 
@@ -821,7 +820,7 @@ class TestBoardCardDesignContract(unittest.TestCase):
         self.assertIn('toast("✓ 已记下")', folded_paste)
         self.assertIn('flashFoldedIdea()', folded_paste)
         self.assertNotIn('setFolded(', folded_paste)
-        self.assertIn('if(searchQ)setSearch("");', html)
+        self.assertIn('if(quick&&searchQ)setSearch("");', html)
         self.assertIn('fc.querySelector(".rail-add").onclick=e=>{e.stopPropagation();expand(true);};', html)
         self.assertIn('if(document.querySelector(".dragging"))return;', html)
         self.assertIn('e.dataTransfer.dropEffect="copy";fc.classList.add("drop")', html)

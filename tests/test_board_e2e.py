@@ -2000,6 +2000,54 @@ if __name__ == "__main__":
             self.assertNotIn("合并", self.cdp.evaluate(
                 "document.querySelector('#toast').textContent") or "")
 
+        def test_edge_column_preferences_survive_filters_and_reload(self):
+            js = self.cdp.evaluate
+
+            def reload_board():
+                js("window.beforeReload=true")
+                self.cdp.call("Page.reload")
+                self.wait_js("!window.beforeReload && !!document.querySelector('.col.s-archived')")
+
+            def check(idea, archived):
+                self.assertEqual(js("""['idea','archived'].map(status =>
+                    document.querySelector('.col.s-'+status).classList.contains('folded'))"""),
+                    [idea, archived])
+
+            js("localStorage.removeItem('pins-col-folded')")
+            reload_board()
+            check(False, False)
+            js("FILTERS.repo.set('__none');render()")
+            check(False, False)
+            js("document.querySelector('.s-idea .fold-btn').click();FILTERS.repo.set('__all');render()")
+            check(True, False)
+            reload_board()
+            check(True, False)
+            js("setSearch('no-such-edge-result')")
+            check(True, False)
+            js("document.querySelector('.col.folded.s-idea').click()")
+            self.assertEqual(js("searchQ"), "no-such-edge-result")
+            check(False, False)
+            js("setSearch('');document.querySelector('.s-archived .fold-btn').click()")
+            reload_board()
+            check(False, True)
+            js("FILTERS.status.set('archived');render()")
+            self.assertTrue(js("!!document.querySelector('.col.s-archived:not(.folded)')"))
+            js("FILTERS.status.set('__all');render()")
+            check(False, True)
+            js("document.querySelector('.col.folded.s-archived').click()")
+            reload_board()
+            check(False, False)
+            screenshot_path = os.environ.get("PINS_E2E_SCREENSHOT", "").strip()
+            if screenshot_path:
+                self.cdp.call("Emulation.setDeviceMetricsOverride", {
+                    "width": 2000, "height": 800, "deviceScaleFactor": 1, "mobile": False})
+                try:
+                    shot = self.cdp.call("Page.captureScreenshot", {"format": "png"})
+                finally:
+                    self.cdp.call("Emulation.clearDeviceMetricsOverride")
+                with open(screenshot_path, "wb") as image:
+                    image.write(base64.b64decode(shot["data"]))
+
         def test_folded_idea_rail_accepts_file_drop_without_expanding(self):
             created = _http_json(self.base_url, "/api/create", {
                 "status": "idea", "desc": "折叠测试初始灵感",
