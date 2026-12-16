@@ -123,15 +123,43 @@ class TestCodexLaunchErrors(PinsTestCase):
             self.assertEqual(text, '\x1b[31merror\x1b[0m\n')
             self.assertEqual(os.read(master, 4096), b'\x1b[31merror\x1b[0m\r\n')
 
+    def test_routing_retry_requires_unbound_current_launch_and_exact_bootstrap_error(self):
+        tid = self.pending()
+        path = os.path.join(self.tmp, 'control.sock')
+        def eligible(output=ERROR, token='attempt', rc=1):
+            return pins._codex_can_retry_routing(tid, token, path, rc, output)
+        self.assertTrue(eligible(ERROR.replace(' during TUI bootstrap', '')))
+        self.assertFalse(eligible(token='old'))
+        self.assertFalse(eligible(rc=130))
+        self.assertFalse(eligible(ERROR.replace('account/read', 'thread/start')))
+        self.assertFalse(eligible(ERROR + 'another failure'))
+        with mock.patch.object(pins, '_read_codex_controller_thread', return_value='bound'):
+            self.assertFalse(eligible())
+        meta, body = pins.read_task(tid)
+        meta['session_id'] = 'new'
+        pins.write_task(meta, body)
+        self.assertFalse(eligible())
+
     def test_controller_uses_child_stderr_for_each_launch_action(self):
+        self.run_routing_controller(recover=False)
+
+    def test_transient_routing_timeout_reconnects_before_settlement(self):
+        self.run_routing_controller(recover=True)
+
+    def run_routing_controller(self, recover):
         # Run the real controller and real child in an isolated task store.
         fake = os.path.join(self.tmp, 'codex-fake')
         with open(fake, 'w') as handle:
-            handle.write('#!' + sys.executable + '\nimport sys\n'
+            handle.write('#!' + sys.executable + '\nimport os, sys\n'
+                         'if os.path.exists("retry") and ' + repr(recover) + ': sys.exit(0)\n'
+                         'open("retry", "a").close()\n'
                          'sys.stderr.write(' + repr(ERROR) + ')\nsys.exit(1)\n')
         os.chmod(fake, 0o755)
         for action in ('execute', 'restart', 'resume'):
             tid = self.pending(action)
+            marker = os.path.join(self.tmp, 'retry')
+            if os.path.exists(marker):
+                os.unlink(marker)
             def server_start(exe, socket_path, *args):
                 os.makedirs(os.path.dirname(socket_path), exist_ok=True)
                 open(socket_path, 'w').close()
@@ -145,6 +173,7 @@ class TestCodexLaunchErrors(PinsTestCase):
                 for name in ('_codex_sweep_stale_trust', '_finish_agent_terminal',
                              '_watch_codex_chat_turns', '_wait_and_name_codex_thread'):
                     stack.enter_context(mock.patch.object(pins, name))
+                stack.enter_context(mock.patch.dict(os.environ, PINS_CODEX_SHARED='0'))
                 stack.enter_context(mock.patch.object(pins, '_find_codex', return_value=fake))
                 stack.enter_context(mock.patch.object(pins, '_codex_flags', return_value=[]))
                 stack.enter_context(mock.patch.object(pins, '_codex_advance_resume_session',
@@ -152,13 +181,24 @@ class TestCodexLaunchErrors(PinsTestCase):
                 stack.enter_context(mock.patch.object(pins, '_start_codex_app_server',
                                                       side_effect=server_start))
                 stack.enter_context(mock.patch.object(pins, '_codex_list_threads', return_value=[]))
-                sink = stack.enter_context(tempfile.TemporaryFile('w+b'))
+                sink = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8"))
                 stack.enter_context(mock.patch.object(sys, 'stderr', sink))
                 with self.assertRaises(SystemExit) as stopped:
                     pins.cmd_codex_run(args)
-                self.assertEqual(stopped.exception.code, 1)
+                self.assertEqual(stopped.exception.code, 0 if recover else 1)
+                sink.seek(0)
+                output = sink.read()
+                self.assertEqual(output.count('仅重试一次'), 1)
+                self.assertEqual(output.count(ERROR), 1 if recover else 2)
+                if recover:
+                    meta, body = pins.read_task(tid)
+                    if action == 'resume':
+                        self.assertNotIn('launch_error', meta)
+                        self.assertIn('resume · 成功', body)
+                    else:
+                        # Exit zero is not a substitute for the task handshake.
+                        self.assertIn('没有建立', meta['launch_error'])
+                    continue
                 detail = pins.board_detail(tid)
                 self.assertIn('工作区路由发现超时', detail['launch_error'])
                 self.assertIn(ERROR.strip(), detail['launch_log'])
-                sink.seek(0)
-                self.assertIn(ERROR.encode(), sink.read())

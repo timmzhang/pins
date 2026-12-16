@@ -83,6 +83,7 @@ from unittest import mock
 sys.path.insert(0, sys.argv[1])
 import pins
 root = sys.argv[2]
+os.environ['PINS_CODEX_SHARED'] = '0'
 fake = os.path.join(root, 'fake-codex')
 with open(fake, 'w') as f:
     f.write('#!' + sys.executable + '\nimport time\ntime.sleep(120)\n')
