@@ -4936,6 +4936,24 @@ class TestMarkdownDocumentImageImport(PinsTestCase):
         self.assertEqual(matched, source)
         self.assertEqual(mismatch, "")
 
+    def test_dropped_path_requires_one_exact_match(self):
+        import hashlib
+        from pathlib import Path
+        name = "纸面 轻擦.zip"
+        first = Path(self.tmp) / name
+        other = Path(pins.ASSETS_DIR) / name
+        other.parent.mkdir(exist_ok=True)
+        block = b"x" * (4 * 1024 * 1024)
+        first.write_bytes(block + b"a")
+        other.write_bytes(block + b"b")
+        chunks = [hashlib.sha256(part).hexdigest() for part in (block, b"a")]
+        with mock.patch.object(pins, "_spotlight_document_candidates",
+                               return_value=[str(first), str(other)]):
+            self.assertEqual(pins.resolve_dropped_path(name, len(block)+1, chunks), str(first))
+            self.assertEqual(pins.resolve_dropped_path(name, len(block), chunks), "")
+            other.write_bytes(first.read_bytes())
+            self.assertEqual(pins.resolve_dropped_path(name, len(block)+1, chunks), "")
+
     def test_spotlight_lookup_queries_exact_filename_and_caps_candidates(self):
         hit = mock.Mock(returncode=0, stdout="/tmp/guide.md\n\n")
 

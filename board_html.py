@@ -8614,6 +8614,22 @@ function fileExt(f){const p=(f&&f.name||"").split(".");return p.length>1?p.pop()
 function taskFileKind(f){const ext=fileExt(f);return TASK_IMG_EXTS.has(ext)||String(f&&f.type||"").startsWith("image/")?"image":(TASK_DOC_EXTS.has(ext)?"document":"");}
 function taskFileLimit(f){return taskFileKind(f)==="image"?15*1024*1024:50*1024*1024;}
 function validateTaskFile(f){const kind=taskFileKind(f);if(!kind)return "不支持的文件类型："+(f.name||"未命名文件");if(f.size>taskFileLimit(f))return (kind==="image"?"图片超过 15MB 上限：":"文档超过 50MB 上限：")+(f.name||"");return "";}
+async function droppedFilePath(f){
+  // 浏览器隐藏本地路径。只传分块摘要，不把不支持的文件存为附件。
+  const block=4*1024*1024,chunks=[];
+  let path="";
+  try{
+    for(let offset=0;offset<f.size;offset+=block){
+      const data=await f.slice(offset,offset+block).arrayBuffer();
+      const digest=await crypto.subtle.digest("SHA-256",data);
+      chunks.push(Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join(""));
+    }
+    const r=await api("/api/drop-path",{name:f.name,size:f.size,chunks});
+    if(r.ok)path=r.path;
+  }catch(_){}
+  alert(validateTaskFile(f)+(path?"\n将插入本机完整路径，文件不会上传。":"\n无法确认完整路径，请手动粘贴文件路径。"));
+  return path;
+}
 function uploadTaskFile(f){
   return new Promise(resolve=>{
     const error=validateTaskFile(f);if(error){resolve({ok:false,msg:error});return;}
@@ -8638,12 +8654,20 @@ function uploadFileToTa(f,ta,uploaded,onDone){
   // 文件统一落到 ta 光标处（先插占位符，上传完替换为标准 Markdown 引用）。
   // 上传是异步的，期间用户会继续打字/回车换行——直接整段替换 ta.value 会把光标弹到末尾，
   // 打断正在输入的位置，所以按占位符前后分段替换并按增量把光标/选区挪回原来的相对位置。
-  const err=validateTaskFile(f);if(err){alert(err);return;}
+  const pathOnly=!taskFileKind(f)&&!CLIPBOARD_TASK_FILES.has(f);
+  const err=validateTaskFile(f);
+  if(err&&!pathOnly){alert(err);if(onDone)onDone();return;}
   const ph="[上传中-"+Math.random().toString(36).slice(2,6)+"…]";
+  const selected=ta.value.slice(ta.selectionStart,ta.selectionEnd);
   insertAtCursor(ta,ph);ta.focus();
-  uploadTaskFile(f).then(r=>{
-    const rep=r.ok?uploadedMarkdown(r,f):"";
+  const pending=pathOnly?droppedFilePath(f).then(path=>({path})):uploadTaskFile(f);
+  pending.then(r=>{
     const idx=ta.value.indexOf(ph);
+    let rep=r.ok?uploadedMarkdown(r,f):selected;
+    if(pathOnly&&r.path){
+      const before=ta.value[idx-1],after=ta.value[idx+ph.length];
+      rep=(before&&before!=="\n"?"\n":"")+r.path+(after&&after!=="\n"?"\n":"");
+    }
     if(idx===-1){
       ta.value=ta.value.replace(ph,rep);
     }else{
@@ -8652,8 +8676,10 @@ function uploadFileToTa(f,ta,uploaded,onDone){
       ta.value=ta.value.slice(0,idx)+rep+ta.value.slice(idx+ph.length);
       ta.selectionStart=adjust(s);ta.selectionEnd=adjust(e);
     }
-    if(r.ok)uploaded.push(r.ref);else alert(r.msg||"文件上传失败");
-    noteUploadWarn(ta,f,r);
+    if(!pathOnly){
+      if(r.ok)uploaded.push(r.ref);else alert(r.msg||"文件上传失败");
+      noteUploadWarn(ta,f,r);
+    }
     if(onDone)onDone();
   });
 }
@@ -9123,7 +9149,14 @@ function showIdeaQuickForm(body,prefill){
 }
 async function createIdeaFromDrop(text,files,anchor,quiet){
   const refs=[],uploaded=[];
-  for(const file of files||[]){const r=await uploadTaskFile(file);if(!r.ok){if(uploaded.length)api("/api/asset-gc",{names:uploaded});copyTip(anchor,r.msg||"文件上传失败");return false;}uploaded.push(r.ref);refs.push(uploadedMarkdown(r,file));}
+  for(const file of files||[]){
+    if(!taskFileKind(file)&&!CLIPBOARD_TASK_FILES.has(file)){
+      const path=await droppedFilePath(file);
+      if(path)refs.push(path);
+      continue;
+    }
+    const r=await uploadTaskFile(file);if(!r.ok){if(uploaded.length)api("/api/asset-gc",{names:uploaded});copyTip(anchor,r.msg||"文件上传失败");return false;}uploaded.push(r.ref);refs.push(uploadedMarkdown(r,file));
+  }
   const content=[text||"",...refs].filter(Boolean).join("\n").trim();if(!content)return false;
   const r=await api("/api/create",{status:"idea",desc:content});
   if(!r.ok){if(uploaded.length)api("/api/asset-gc",{names:uploaded});copyTip(anchor,r.msg||"记录失败");return false;}

@@ -1640,6 +1640,44 @@ if __name__ == "__main__":
             description = self.task_detail(tid)["text_fields"]["description"]["content"]
             self.assertEqual(description.count("[drop.md](../assets/"), 1)
 
+        def test_unsupported_drop_inserts_path_without_upload(self):
+            tid = self.create_task("拖入 ZIP")
+            self.open_detail(tid)
+            js = self.cdp.evaluate
+            js("document.querySelector('#detail .description-edit-wrap .text-edit-trigger').click()")
+            js("""window.messages=[]; window.alert=m=>messages.push(m);
+                const realFetch=window.fetch;
+                window.fetch=(url,opt)=>{
+                  if(url!='/api/drop-path')return realFetch(url,opt);
+                  const body=JSON.parse(opt.body);
+                  const ok=body.name==='纸面 轻擦.zip' && body.size===3 &&
+                    body.chunks[0]==='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+                  return Promise.resolve(Response.json({ok,path:ok?'/tmp/纸面 轻擦.zip':''}));
+                };
+                performance.clearResourceTimings()""")
+            target = "#detail .description-edit-wrap .ta-wrap"
+            self.drop_file(target, "纸面 轻擦.zip", "application/zip", b"abc")
+            self.wait_js("messages.length===1")
+            self.assertIn("不支持的文件类型", js("messages[0]"))
+            self.drop_file(target, "missing.zip", "application/zip", b"abc")
+            self.wait_js("messages.length===2")
+            self.assertIn("手动粘贴", js("messages[1]"))
+            self.assertEqual(self.upload_count(), 0)
+            js("""document.querySelector('#detail .description-edit-wrap textarea')
+                .dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))""")
+            self.wait_js("document.querySelector('#detail .description-edit-wrap textarea').readOnly")
+            self.assertIn("/tmp/纸面 轻擦.zip", self.task_detail(tid)["text_fields"]["description"]["content"])
+            js("window.beforeReload=true")
+            self.cdp.call("Page.reload")
+            self.wait_js("!window.beforeReload && !!document.querySelector('.card')")
+            if not js("document.getElementById('overlay').classList.contains('show')"):
+                self.open_detail(tid)
+            self.wait_js("document.querySelector('#detail .description-edit-wrap textarea')?.value.includes('/tmp/纸面 轻擦.zip')")
+            if os.environ.get("PINS_E2E_SCREENSHOT"):
+                shot = self.cdp.call("Page.captureScreenshot", {"format": "png"})
+                with open(os.environ["PINS_E2E_SCREENSHOT"], "wb") as image:
+                    image.write(base64.b64decode(shot["data"]))
+
         def test_image_preview_long_image_zoom_and_original_size(self):
             assets = os.path.join(self.isolate_store, "assets")
             os.makedirs(assets, exist_ok=True)

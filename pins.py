@@ -1716,6 +1716,33 @@ def _spotlight_document_candidates(source_name, limit=50):
     return [os.path.realpath(value) for value in paths]
 
 
+def resolve_dropped_path(name, size, chunks):
+    """只返回唯一匹配的本机路径。分块摘要与看板一致，避免大文件整份进内存。"""
+    block = 4 * 1024 * 1024
+    if (not isinstance(name, str) or not name or os.path.basename(name) != name
+            or any(c in name for c in '*?\x00\r\n')
+            or type(size) is not int or size <= 0 or not isinstance(chunks, list)
+            or len(chunks) != (size + block - 1) // block):
+        return ""
+    match = ""
+    for candidate in set(_spotlight_document_candidates(name)):
+        if unicodedata.normalize("NFC", os.path.basename(candidate)) != unicodedata.normalize("NFC", name):
+            continue
+        try:
+            if not os.path.isfile(candidate) or os.path.getsize(candidate) != size:
+                continue
+            with open(candidate, "rb") as source:
+                if not all(hashlib.sha256(source.read(block)).hexdigest() == digest
+                           for digest in chunks) or source.read(1):
+                    continue
+        except OSError:
+            continue
+        if match:
+            return ""
+        match = candidate
+    return match
+
+
 def _local_image_hit_rate(data, path):
     """粗算该副本同目录下相对图片的命中率，只用于在同名同内容副本间消歧。
 
@@ -23308,6 +23335,9 @@ def run_server(port):
                     tid, p.get("generated", ""), (meta or {}).get("title", ""),
                     "form", p.get("source", ""), p.get("text", ""),
                     p.get("documents", []) or [], p.get("job_id", ""))})
+            elif path == "/api/drop-path":
+                source = resolve_dropped_path(p.get("name"), p.get("size"), p.get("chunks"))
+                self._json({"ok": bool(source), "path": source})
             elif path == "/api/upload":
                 # 图片与文档统一走 dataURL；name 决定文档扩展名与显示标签。
                 import base64
