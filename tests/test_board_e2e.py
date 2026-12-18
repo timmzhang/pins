@@ -206,7 +206,7 @@ class _CdpSocket:
         if result.get("exceptionDetails"):
             details = result["exceptionDetails"]
             raise AssertionError("浏览器脚本异常：{}".format(
-                details.get("text") or details))
+                (details.get("exception") or {}).get("description") or details.get("text") or details))
         remote = result.get("result", {})
         if remote.get("subtype") == "error":
             raise AssertionError("浏览器脚本失败：{}".format(
@@ -270,6 +270,8 @@ if __name__ == "__main__":
                 os.symlink("/usr/bin/true", os.path.join(tool_bin, name))
             env["PATH"] = tool_bin + os.pathsep + env["PATH"]
             env["PINS_RUNTIME_ROOT"] = cls.runtime_root
+            for key in ("PINS_NO_LLM_TITLE", "PINS_TITLE_MODEL", "PINS_CODEX_TITLE_MODEL"):
+                env.pop(key, None)
             env["PINS_UI_BOOT_GRACE"] = "120"
             env["PINS_UI_EMPTY_GRACE"] = "2"
             env["PINS_NO_UI"] = "1"
@@ -346,6 +348,8 @@ if __name__ == "__main__":
                     "document.readyState === 'complete' && "
                     "typeof DATA === 'object' && Array.isArray(DATA.tasks)") is True,
                 timeout=15, message="看板页面渲染")
+            _wait_until(lambda: cls.cdp.evaluate("!!document.querySelector('.col.s-backlog .add-card')"),
+                        timeout=10, message="待办列加载")
             cls.cdp.evaluate("(() => {%s})()" % error_probe)
 
         @classmethod
@@ -1314,6 +1318,80 @@ if __name__ == "__main__":
                 "performance.getEntriesByType('resource').filter(entry => "
                 "new URL(entry.name).pathname === '/api/upload').length")
 
+        def test_idea_title_settings_cancel_restores_draft(self):
+            js = self.cdp.evaluate
+            idea = _http_json(self.base_url, "/api/create", {"title": "保留灵感", "status": "idea"})
+            js("load()", await_promise=True)
+            js("openIdeaPromotion(DATA.tasks.find(t=>t.id===%s))" % json.dumps(idea["msg"]))
+            js("document.querySelector('.af-settings').click()")
+            self.wait_js("!!document.querySelector('.ts-panel[open]')", message="灵感共用设置")
+            js("document.querySelector('.ts-tabs button:last-child').click()")
+            self.assertEqual(js("document.querySelector('.ts-item:has(:checked) strong').firstChild.data"), "haiku")
+            js("document.querySelector('.ts-exit').click()")
+            self.assertTrue(js("document.activeElement.classList.contains('af-settings')"))
+            self.assertEqual(js("document.querySelector('.af-desc').value.trim()"), "保留灵感")
+            js("document.querySelector('.af-cancel').click()")
+
+        def test_title_preferences_and_batch(self):
+            js = self.cdp.evaluate
+            js("""(() => {
+              window.__realTitleAPI=api;
+              window.__tests=[];
+              window.api=(path,p,extra)=>{
+                if(path==='/api/title-settings/models')return new Promise(resolve=>{
+                  window.__loadCatalog=()=>resolve({ok:true,models:['one','two','three'],default:'one',
+                    history:{two:{title:'历史标题',duration_ms:987}},installed:true});
+                });
+                if(path==='/api/title-settings/test')return new Promise(resolve=>__tests.push({p,resolve}));
+                return __realTitleAPI(path,p,extra);
+              };
+              document.querySelector('.col.s-backlog .add-card').click();
+              document.querySelector('.af-desc').value='保留我的草稿';
+              document.querySelector('.af-settings').click();
+            })()""")
+            self.wait_js("!!document.querySelector('.ts-panel[open]')", message="本地设置")
+            self.assertTrue(js("document.querySelector('.af-title-gen').hidden"))
+            self.assertEqual(js("document.querySelector('.af-settings').textContent.trim()"), "")
+            self.assertTrue(js("!!document.querySelector('.af-settings[aria-label=标题生成设置] svg')"))
+            js("document.querySelector('.ts-tabs button:nth-child(2)').click()")
+            self.assertNotIn("未测试", js("document.querySelector('.ts-list').innerText"))
+            self.assertNotIn("未解析", js("document.querySelector('.ts-list').innerText"))
+            js("__loadCatalog()")
+            self.wait_js("document.querySelectorAll('.ts-item').length===4", message="全部候选")
+            self.assertNotIn("历史标题", js("document.querySelector('.ts-list').innerText"))
+            self.assertIn("✓ 1.0 秒", js("document.querySelector('.ts-list').innerText"))
+            js("document.querySelector('.ts-compare').click()")
+            self.assertEqual(js("document.querySelectorAll('.ts-batch .ts-item').length"), 3)
+            self.assertIn("历史标题", js("document.querySelector('.ts-batch').innerText"))
+            self.assertTrue(js("document.querySelector('.ts-batch label input').checked"))
+            self.assertEqual(js("document.querySelectorAll('.ts-batch .ts-item input:checked').length"), 3)
+            self.assertEqual(js("document.querySelector('.ts-batch .ts-primary').textContent"), "开始测试（3）")
+            js("document.querySelector('.ts-batch label input').click()")
+            self.assertTrue(js("document.querySelector('.ts-batch .ts-primary').disabled"))
+            js("document.querySelector('.ts-batch label input').click();document.querySelector('.ts-batch .ts-primary').click()")
+            self.assertEqual(js("__tests.length"), 1)
+            self.assertNotIn("保留我的草稿", js("JSON.stringify(__tests[0].p)"))
+            js("__tests[0].resolve({record:{title:'首项',duration_ms:1200}})")
+            self.wait_js("__tests.length===2", message="串行下一项")
+            js("__tests[1].resolve({record:{error:'测试失败'}})")
+            self.wait_js("__tests.length===3", message="失败继续")
+            js("document.querySelector('.ts-batch .ts-primary').click();__tests[2].resolve({record:{title:'迟到'}})")
+            self.assertNotIn("迟到", js("document.querySelector('.ts-batch').innerText"))
+            js("document.querySelector('.ts-batch .ts-foot button').click()")
+            self.assertEqual(js("__tests[3].p.model"), "two")
+            js("__tests[3].resolve({record:{title:'再次成功',duration_ms:1100}})")
+            self.wait_js("document.querySelectorAll('.ts-batch .ts-link').length===2", message="重试成功")
+            js("document.querySelectorAll('.ts-batch .ts-link')[1].click();document.querySelector('.ts-primary').click()")
+            self.wait_js("!document.querySelector('.ts-panel')&&!document.querySelector('.af-title-gen').hidden", message="保存")
+            self.assertEqual(js("document.querySelector('.af-desc').value"), "保留我的草稿")
+            js("document.querySelector('.af-settings').click()")
+            self.wait_js("document.querySelector('.ts-item:has(:checked) strong')?.textContent==='two'", message="重开回显")
+            js("__loadCatalog()")
+            self.wait_js("document.querySelector('.ts-list').innerText.includes('✓ 1.0 秒')", message="重开保留耗时")
+            js("document.querySelector('.ts-tabs button').click();document.querySelector('.ts-primary').click()")
+            self.wait_js("!document.querySelector('.ts-panel')&&document.querySelector('.af-title-gen').hidden", message="切回本地")
+            js("window.api=__realTitleAPI;document.querySelector('.af-cancel').click()")
+
         def test_pasted_description_starts_title_and_cancel_stays_cancelled(self):
             self.cdp.evaluate("""
                 (() => {
@@ -1321,6 +1399,7 @@ if __name__ == "__main__":
                   window.__titleCancels = [];
                   window.__titleOriginalApi = api;
                   window.api = (path, body, extra) => {
+                    if (path === '/api/title-settings/read') return Promise.resolve({provider:'codex',model:''});
                     if (path === '/api/gen-title') {
                       return new Promise(resolve => window.__titleRequests.push({body, resolve}));
                     }
@@ -1387,6 +1466,7 @@ if __name__ == "__main__":
                   window.__titleCancels = [];
                   window.__titleOriginalApi = api;
                   window.api = (path, body, extra) => {
+                    if (path === '/api/title-settings/read') return Promise.resolve({provider:'codex',model:''});
                     if (path === '/api/gen-title') {
                       return new Promise(resolve => window.__titleRequests.push({body, resolve}));
                     }
@@ -1430,7 +1510,9 @@ if __name__ == "__main__":
                 "window.__titleCancels.some(x => x.reason === 'manual_edit')",
                 message="手动编辑立即取消且过期结果不覆盖")
 
-            self.cdp.evaluate("document.querySelector('.af-title-gen').click()")
+            self.cdp.evaluate("window.__confirm=confirm;window.confirm=()=>false;document.querySelector('.af-title-gen').click()")
+            self.assertEqual(self.cdp.evaluate("__titleRequests.length"), 1)
+            self.cdp.evaluate("window.confirm=()=>true;document.querySelector('.af-title-gen').click();window.confirm=__confirm")
             self.wait_js("window.__titleRequests.length === 2 && "
                          "window.__titleRequests[1].body.source === 'manual'",
                          message="手动重新触发标题生成")

@@ -372,7 +372,7 @@ class TestBoardCreateFormContract(unittest.TestCase):
         self.assertIn('source:prefill.titleSource||"unknown"', create_form)
         self.assertIn('reason}).catch(()=>{});', create_form)
         self.assertIn('if(prefill&&prefill.autoTitle)startTitleGeneration(', create_form)
-        self.assertIn('api("/api/gen-title-apply",{id:createdId,expected:active.expected,title,source,text,documents,job_id:jobId})',
+        self.assertIn('api("/api/gen-title-apply",{id:createdId,expected:active.expected,title,source,text,documents,job_id:jobId,expected_desc:ta.value.trim()})',
                       create_form)
         self.assertIn('active.controller.abort();renderTitleGeneration();', create_form)
         self.assertIn('lastExplicitCancelAt=performance.now();', create_form)
@@ -400,11 +400,219 @@ class TestBoardCreateFormContract(unittest.TestCase):
 
 
 class TestGeneratedTaskTitles(PinsTestCase):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ["CODEX_HOME"] = self.tmp
+        for key in ("PINS_CODEX_TITLE_MODEL", "PINS_TITLE_MODEL", "PINS_NO_LLM_TITLE"):
+            os.environ.pop(key, None)
+
+    def test_default_keeps_local_seed_without_probing_agents(self):
+        with mock.patch.object(pins, "_find_claude") as claude, \
+                mock.patch.object(pins, "_find_codex") as codex, \
+                mock.patch.object(pins.subprocess, "Popen") as popen:
+            result = pins.gen_title_result("描述", current_title="本地候选")
+            self.assertEqual(result["outcome"], "local")
+            self.assertEqual(result["title"], "")
+            claude.assert_not_called()
+            codex.assert_not_called()
+            popen.assert_not_called()
+
+    def test_missing_selected_agent_never_switches_provider(self):
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value=None), \
+                mock.patch.object(pins, "_find_codex") as codex:
+            self.assertEqual(pins.gen_title_result("描述")["outcome"], "unavailable")
+            codex.assert_not_called()
+
+    def test_preferences_override_legacy_but_not_environment(self):
+        with mock.patch.object(pins, "HOME", self.tmp), \
+                mock.patch.object(pins, "PINS_DIR", os.path.join(self.tmp, ".pins")):
+            folder = pins._title_dir()
+            os.makedirs(folder)
+            with open(os.path.join(folder, "codex-titles"), "w") as f:
+                f.write("private-model")
+            os.environ["PINS_TITLE_MODEL"] = "opus"
+            self.assertEqual(pins._title_provider(), ("codex", "private-model"))
+            self.assertTrue(pins._title_settings_api("save", {"provider": "local"})["ok"])
+            self.assertEqual(pins._title_provider(), ("local", ""))
+            self.assertEqual(os.stat(os.path.join(folder, "title.json")).st_mode & 0o777, 0o600)
+            os.environ["PINS_CODEX_TITLE_MODEL"] = "forced"
+            self.assertTrue(pins._title_config()["readonly"])
+            self.assertEqual(pins._title_provider(), ("codex", "forced"))
+            self.assertFalse(pins._title_settings_api("save", {"provider": "local"})["ok"])
+            os.environ["PINS_NO_LLM_TITLE"] = "1"
+            self.assertEqual(pins._title_provider(), ("disabled", ""))
+
+    def test_model_validation_and_save_failure_keep_original(self):
+        api = pins._title_settings_api
+        self.assertTrue(api("save", {"provider": "claude", "model": " haiku "})["ok"])
+        for bad in ("", "not valid", "--help"):
+            self.assertFalse(api("save", {"provider": "claude", "model": bad})["ok"])
+        with mock.patch.object(pins.os, "replace", side_effect=OSError):
+            self.assertFalse(api("save", {"provider": "local"})["ok"])
+        self.assertEqual(pins._title_provider(), ("claude", "haiku"))
+        self.assertEqual(pins._title_dir(), os.path.join(self.tmp, ".title-settings"))
+
+    def test_title_catalog_reuses_models_but_reads_latest_history(self):
+        auth = os.path.join(self.tmp, "auth.json")
+        with open(auth, "w") as f:
+            f.write("first")
+        request = {"provider": "codex"}
+        api = pins._title_settings_api
+        with mock.patch.dict(pins._TITLE_CATALOG_CACHE, {}, clear=True), \
+                mock.patch.object(pins, "_title_catalog") as catalog:
+            catalog.return_value = dict(scope="first", models=["one", "two"], default="one")
+            self.assertFalse(api("models", request)["history"])
+            pins._title_history("first", "one", {"title": "已有记录"})
+            self.assertEqual(api("models", request)["history"]["one"]["title"], "已有记录")
+            catalog.assert_called_once()
+            with open(os.path.join(self.tmp, "models_cache.json"), "w") as f:
+                f.write("new default")
+            catalog.return_value = dict(scope="first", models=["one", "two"], default="two")
+            self.assertEqual(api("models", request)["default"], "two")
+            with open(auth, "w") as f:
+                f.write("second account")
+            catalog.return_value = dict(scope="second", models=["two"], default="two")
+            self.assertFalse(api("models", request)["history"])
+            self.assertEqual(catalog.call_count, 3)
+
+    def test_quick_title_catalog_never_waits_for_cli(self):
+        with open(os.path.join(self.tmp, "auth.json"), "w") as f:
+            f.write("account")
+        with open(os.path.join(self.tmp, "models_cache.json"), "w") as f:
+            json.dump({"models": [{"visibility": "list", "slug": "one"},
+                                  {"visibility": "hide", "slug": "hidden"}]}, f)
+        api = pins._title_settings_api
+        quick = dict(provider="codex", quick=True)
+        with mock.patch.dict(pins._TITLE_CATALOG_CACHE, {}, clear=True), \
+                mock.patch.object(pins, "_title_catalog") as catalog:
+            first = api("models", quick)
+            self.assertEqual(first["models"], ["one"])
+            self.assertTrue(first["pending"])
+            self.assertEqual(api("models", dict(provider="claude", quick=True))["models"],
+                             ["haiku", "sonnet", "opus"])
+            catalog.assert_not_called()
+            catalog.return_value = dict(scope="first", models=["one"], default="one")
+            api("models", dict(provider="codex", refresh=True))
+            pins._TITLE_CATALOG_CACHE.clear()
+            pins._title_history("first", "one", {"title": "旧账号"})
+            self.assertIn("one", api("models", quick)["history"])
+            # CLI 更新目录时间戳、看板重启后仍可直接读取原账号的记录。
+            path = os.path.join(self.tmp, "models_cache.json")
+            os.utime(path, (123, 123))
+            same = api("models", quick)
+            self.assertEqual(same["default"], "one")
+            self.assertIn("one", same["history"])
+            with open(path, "w") as f:
+                json.dump({"models": [{"visibility": "list", "slug": name}
+                                      for name in ("two", "one")]}, f)
+            changed = api("models", quick)
+            self.assertEqual(changed["models"], ["two", "one"])
+            self.assertTrue(changed["default_pending"])
+            self.assertEqual(changed["default"], "")
+            self.assertIn("one", changed["history"])
+            with open(os.path.join(self.tmp, "auth.json"), "w") as f:
+                f.write("another account")
+            self.assertFalse(api("models", quick)["history"])
+            catalog.assert_called_once()
+
+    def test_fixed_sample_and_history_isolation(self):
+        api = pins._title_settings_api
+        data = dict(provider="codex", model="", token="test-sample-123456", text="草稿")
+        with mock.patch.object(pins, "_find_codex", return_value="codex"), \
+                mock.patch.object(pins, "_title_codex_catalog") as catalog, \
+                mock.patch.object(pins, "gen_title_result") as generate:
+            catalog.return_value = (["a", "b"], "a", "account1")
+            generate.return_value = dict(outcome="success", title="清空搜索后还原列表", duration_ms=123)
+            result = api("test", data)
+            self.assertTrue(result["ok"])
+            self.assertEqual(generate.call_args.args, (pins._TITLE_SAMPLE,))
+            self.assertEqual(generate.call_args.kwargs["selection"], ("codex", ""))
+            self.assertFalse(api("test", data)["ok"])
+            self.assertEqual(api("models", data)["history"]["a"], result["record"])
+            catalog.return_value = (["a", "b"], "b", "account1")
+            self.assertNotIn("b", api("models", data)["history"])
+            catalog.return_value = (["a", "b"], "a", "account2")
+            self.assertEqual(api("models", data)["history"], {})
+            self.assertEqual(pins._title_provider(), ("local", ""))
+            self.assertEqual(self._title_feedback_rows(), [])
+
+    def test_cancelled_test_cannot_replace_completed_history(self):
+        token = "cancel-test-123456"
+        request = dict(token=token, provider="claude", model="opus")
+        pins._title_history("account", "opus", {"title": "原记录"})
+        def late(*args, **kwargs):
+            pins._title_settings_api("cancel", request)
+            return dict(outcome="success", title="迟到", duration_ms=120)
+        with mock.patch.object(pins, "_title_catalog", return_value={"scope": "account", "default": ""}), \
+                mock.patch.object(pins, "gen_title_result", side_effect=late):
+            self.assertFalse(pins._title_settings_api("test", request)["ok"])
+        self.assertEqual(pins._title_history("account")["opus"]["title"], "原记录")
+
+    def test_background_title_requires_unchanged_description(self):
+        tid = self.make_task(title="候选")
+        self.assertEqual(pins.board_apply_generated_title(
+            tid, "候选", "新标题", expected_desc="旧描述"), (True, False, "description_changed"))
+        self.assertEqual(pins.read_task(tid)[0]["title"], "候选")
+
+    def test_explicit_codex_title_model_on_isolated_board(self):
+        proc = mock.Mock(returncode=0)
+        proc.communicate.return_value = ("修复日期错位".encode(), b"")
+        with mock.patch.dict(os.environ, {"PINS_CODEX_TITLE_MODEL": "sample-model"}), \
+                mock.patch.object(pins, "_find_codex", return_value="/tmp/codex"), \
+                mock.patch.object(pins.subprocess, "Popen", return_value=proc) as popen:
+            result = pins.gen_title_result("日历日期错位")
+            self.assertEqual(result["_trace"]["model_req"], "sample-model")
+            self.assertEqual(popen.call_args.args[0][1:4], ["exec", "--model", "sample-model"])
+            with mock.patch.dict(os.environ, {"PINS_NO_LLM_TITLE": "1"}):
+                self.assertEqual(pins.gen_title_result("描述")["outcome"], "disabled")
+            popen.assert_called_once()
+
+    def test_codex_titles_are_local_and_opt_in(self):
+        with mock.patch.object(pins, "HOME", self.tmp):
+            with mock.patch.object(pins, "PINS_DIR", os.path.join(self.tmp, ".pins")):
+                self.assertEqual(pins._title_provider(), ("local", ""))
+                folder = os.path.join(self.tmp, ".config", "pins")
+                os.makedirs(folder)
+                open(os.path.join(folder, "codex-titles"), "w").close()
+                self.assertEqual(pins._title_provider(), ("codex", ""))
+                with open(os.path.join(folder, "codex-titles"), "w") as f:
+                    f.write("private-model\n")
+                self.assertEqual(pins._title_provider(), ("codex", "private-model"))
+            self.assertEqual(pins._title_provider(), ("local", ""))
+
+    def test_codex_titles_use_stdin_and_never_retry_with_claude(self):
+        proc = mock.Mock(returncode=0)
+        proc.communicate.side_effect = [
+            ("# 搜索定位优化\n".encode(), b""), (b"one\ntwo", b"")]
+        with mock.patch.object(pins, "_title_provider", return_value=("codex", "")), \
+                mock.patch.object(pins, "_find_codex", return_value="/tmp/codex"), \
+                mock.patch.object(pins, "_find_claude") as claude, \
+                mock.patch.object(pins.subprocess, "Popen", return_value=proc) as popen:
+            result = pins.gen_title_result("搜索落点错误", ["参考.md"], "候选")
+            self.assertEqual(result["title"], "搜索定位优化")
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd[:2], ["/tmp/codex", "exec"])
+            self.assertIn("--ephemeral", cmd)
+            self.assertIn("read-only", cmd)
+            self.assertNotIn("搜索落点错误", " ".join(cmd))
+            data = proc.communicate.call_args.kwargs["input"].decode()
+            self.assertIn("搜索落点错误", data)
+            self.assertIn("参考.md", data)
+            self.assertNotIn("候选", data)
+            self.assertFalse(os.path.exists(popen.call_args.kwargs["cwd"]))
+            self.assertEqual(pins.gen_title_result("描述")["outcome"], "invalid")
+            claude.assert_not_called()
+
     def test_generation_uses_description_and_documents_without_candidate_anchoring(self):
         proc = mock.Mock(returncode=0)
         proc.communicate.return_value = (
             json.dumps({"result": "搜索定位优化"}).encode("utf-8"), b"")
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen", return_value=proc) as popen:
             pins.gen_title_result(
                 "搜索结果点击后定位不准确", ["交互设计稿.html"],
@@ -423,7 +631,8 @@ class TestGeneratedTaskTitles(PinsTestCase):
         proc = mock.Mock(returncode=0)
         proc.communicate.return_value = (
             json.dumps({"result": "示例日历支持每月最后一天的重复提醒设置"}).encode("utf-8"), b"")
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen", return_value=proc) as popen:
             result = pins.gen_title_result(
                 "[上传中-v4fe…]", ["示例日历 每月最后一天定稿.md"],
@@ -440,7 +649,8 @@ class TestGeneratedTaskTitles(PinsTestCase):
         self.assertEqual(result["_trace"]["chars"], 0)
 
     def test_generation_with_only_upload_placeholder_skips_model(self):
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen") as popen:
             result = pins.gen_title_result("[上传中-ab12…]", source="description_document")
         popen.assert_not_called()
@@ -524,7 +734,8 @@ class TestGeneratedTaskTitles(PinsTestCase):
         proc.returncode = 0
         proc.poll.return_value = 0
 
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen", return_value=proc) as popen:
             result = pins.gen_title_result(
                 "需要优化创建标题", ["方案.md"], "候选", "job-1", "paste_mixed")
@@ -561,7 +772,8 @@ class TestGeneratedTaskTitles(PinsTestCase):
         proc.returncode = 0
         proc.poll.return_value = 0
 
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen", return_value=proc):
             result = pins.gen_title_result("任务描述", job_id="job-long")
 
@@ -625,7 +837,8 @@ class TestGeneratedTaskTitles(PinsTestCase):
             (b"", b""),
         ]
         proc.poll.return_value = None
-        with mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
+        with mock.patch.dict(os.environ, {"PINS_TITLE_MODEL": "sonnet"}), \
+                mock.patch.object(pins, "_find_claude", return_value="/tmp/claude"), \
                 mock.patch.object(pins.subprocess, "Popen", return_value=proc), \
                 mock.patch.object(pins.os, "killpg") as killpg, \
                 mock.patch.object(pins, "_ui_log") as log, \

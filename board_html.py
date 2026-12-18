@@ -653,6 +653,45 @@ BOARD_HTML = r"""<!doctype html>
   .af-title-gen{position:absolute;right:0;top:50%;transform:translateY(-50%);border:0;display:inline-flex;align-items:center;justify-content:center;gap:3px;height:28px;min-width:28px;padding:0 5px;border-radius:999px;white-space:nowrap;cursor:pointer;color:#7453c6;background:transparent;font:inherit;font-size:13px;line-height:1}
   .af-title-gen:hover,.af-title-gen:focus-visible{outline:none;background:#f1edff;color:#5b36b8}
   .af-title-gen.generating{padding:0 8px;font-size:11px;font-weight:600;color:#6d28d9;background:linear-gradient(90deg,#ede9fe 0%,#dbe4ff 40%,#f3e8ff 60%,#ede9fe 100%);background-size:200% 100%;box-shadow:0 0 0 1px #ddd6fe inset;animation:sparkShimmer 1.8s linear infinite,sparkPulse 1.8s ease-in-out infinite}
+  .af-actions{position:absolute;right:0;top:50%;transform:translateY(-50%);display:flex;gap:2px}
+  .af-actions .af-title-gen,.af-actions .af-settings{position:static;transform:none;display:inline-flex;align-items:center;justify-content:center;gap:3px;height:28px;min-width:28px;padding:0 5px;border:none;border-radius:16px;background:transparent;color:#7453c6;font-size:12px;cursor:pointer}
+  .af-actions [hidden],.ts-panel [hidden]{display:none!important}
+  .af-actions button:hover,.af-actions button:focus-visible{background:#f1edff}
+  .af-message{font-size:12px;color:#b63625;line-height:1.6}
+  .af-message button{border:none;background:none;color:#7453c6;cursor:pointer}
+  .ts-panel{box-sizing:border-box;color-scheme:light;position:fixed;inset:auto;margin:0;width:min(312px,95vw);padding:14px;border:1px solid #e2e3e8;border-radius:12px;background:#fff;color:#24231f;box-shadow:0 8px 26px #15182c24;font:12px/1.5 -apple-system,"PingFang SC",sans-serif;overflow:hidden}
+  .ts-panel[open]{display:flex;flex-direction:column;gap:9px}
+  .ts-panel::backdrop{background:transparent}
+  .ts-panel button,.ts-panel input{font:inherit;color:inherit;accent-color:#7453c6}
+  .ts-panel button{background:white;padding:5px 10px;border:1px solid #ddd;border-radius:7px;cursor:pointer;white-space:nowrap}
+  .ts-panel button:hover{background:#f4f3fb}
+  .ts-panel button:disabled{opacity:.48;cursor:default}
+  .ts-panel .ts-primary{background:#2563eb;color:white;border-color:transparent}
+  .ts-panel .ts-link{padding:3px;color:#6344b6;background:none;border:none}
+  .ts-row,.ts-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+  .ts-foot{justify-content:flex-end}
+  .ts-row b{font-size:14px}
+  .ts-panel small{font-size:11px;color:#687181;overflow-wrap:anywhere}
+  .ts-scroll{min-height:0;overflow:auto;overscroll-behavior:contain}
+  .ts-tabs{display:flex;padding:3px;border-radius:8px;background:#eef0f4}
+  .ts-tabs button{flex:1;border:0;background:none;color:#555e6c}
+  .ts-tabs [aria-pressed=true]{background:white;color:#5936b1;box-shadow:0 1px 3px #0001;font-weight:600}
+  .ts-list{border:1px solid #e6e6ed;border-radius:9px;margin:6px 0;overflow:hidden}
+  .ts-item{display:grid;grid-template-columns:15px minmax(0,1fr) auto;align-items:center;gap:3px 6px;padding:9px 8px;cursor:pointer;overflow-wrap:anywhere}
+  .ts-item+.ts-item{border-top:1px solid #eeedf2}
+  .ts-item:hover{background:#f7f7fb}
+  .ts-item:has(:checked){background:#f3f0ff}
+  .ts-item input{width:14px;height:14px;margin:0}
+  .ts-item em{font:10px sans-serif;margin-left:4px;padding:2px 4px;color:#7453c6;background:#ede8ff;border-radius:4px}
+  .ts-item small{grid-column:2/-1}
+  .ts-panel .ts-good{color:#23724c}
+  .ts-panel .ts-bad{color:#b63625}
+  .ts-sample{background:#f5f7fb;padding:10px;border-radius:8px;line-height:1.65}
+  .ts-custom{padding:7px;width:100%;box-sizing:border-box;border:1px solid #d9dce4;border-radius:6px}
+  .ts-batch{width:min(560px,95vw);max-height:90dvh;inset:0;margin:auto;padding:20px;border-radius:16px;box-shadow:0 24px 90px #101b3238}
+  .ts-batch::backdrop{background:#18233952}
+  .ts-batch .ts-row b{font-size:17px}
+  .ts-batch .ts-item{padding:12px 4px;font-size:13px}
   .af-title-gen .cancel-mark{margin-left:2px;font-size:12px;color:#7c5cc7}
   @keyframes sparkShimmer{0%{background-position:0 0}100%{background-position:200% 0}}
   @keyframes sparkPulse{0%,100%{opacity:.72}50%{opacity:1}}
@@ -9138,6 +9177,228 @@ function syncTaskDraftAfterRender(focusState){
   const stored=readStoredTaskDraft(),body=taskDraftBody();
   if(stored&&body)showAddForm(body,"backlog",{restoredDraft:stored});
 }
+const titleSettings=(action,data={})=>api("/api/title-settings/"+action,data);
+const titleServices={local:"本地提取",codex:"Codex",claude:"Claude"};
+function titleCandidates(provider,info,extra){
+  const ids=provider==="codex"?["",...info.models]:["haiku","sonnet","opus"];
+  return [...new Set([...ids,...extra.filter(Boolean)])];
+}
+function titleBatchIds(ids,selected,actual){
+  const seen=new Map();
+  for(const id of ids){
+    const key=id||actual;
+    if(!seen.has(key)||id===selected)seen.set(key,id);
+  }
+  return [...seen.values()];
+}
+function openTitleSettings(trigger,config,onSave){
+  const box=document.createElement("dialog");
+  box.className="ts-panel";box.setAttribute("aria-label","标题自动生成");
+  box.innerHTML=`<div class="ts-row"><b>标题自动生成</b><small>${config.isolated?"隔离任务库":"仅本机 · 所有仓库"}</small></div>
+    <div class="ts-tabs">${Object.values(titleServices).map(x=>`<button>${x}</button>`).join("")}</div>
+    <div class="ts-scroll"><div class="ts-explain"></div><div class="ts-picker">
+    <div class="ts-row"><strong>选择模型</strong><button class="ts-link ts-compare">批量测试</button></div>
+    <small class="ts-note"></small><div class="ts-list"></div>
+    <button class="ts-link ts-add">＋ 自定义模型</button>
+    <input class="ts-custom" aria-label="自定义模型 ID" placeholder="输入完整模型 ID" hidden>
+    </div></div>
+    <div class="ts-sample"><div class="ts-row"><strong>固定样例</strong><button class="ts-run">测试模型</button></div>
+    ${esc(config.sample)}<br><small>只发样例，不发草稿。调用一次可能消耗额度。</small></div>
+    <div role="status" class="ts-bad" hidden></div>
+    <div class="ts-foot"><button class="ts-exit">取消</button><button class="ts-primary">保存</button></div>`;
+  document.body.append(box);
+  const q=s=>box.querySelector(s),tabs=[...box.querySelectorAll(".ts-tabs button")],
+    list=q(".ts-list"),save=q(".ts-primary"),run=q(".ts-run"),compare=q(".ts-compare"),
+    input=q(".ts-custom"),message=q("[role=status]"),exit=q(".ts-exit");
+  let provider=titleServices[config.provider]?config.provider:"local",selected={codex:"",claude:"haiku"},
+    info,history,loading=false,version=0,active=null,saving=false;
+  if(provider!=="local")selected[provider]=config.model;
+  const custom=()=>!input.hidden,model=()=>custom()?input.value.trim():selected[provider],
+    valid=()=>provider==="local"||(!custom()&&provider==="codex"&&!model())||/^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,199}$/.test(model()),
+    key=id=>id||info.default||"",record=id=>history.get(key(id)),
+    label=id=>id||(loading||info.pending||info.default_pending?"跟随默认":"跟随默认"+(info.default?" · "+info.default:"（未解析）")),
+    ids=()=>titleCandidates(provider,info,[selected[provider],config.provider===provider?config.model:""]),
+    error=text=>{message.textContent=text;message.hidden=!text;};
+  function position(){
+    const r=trigger.getBoundingClientRect(),below=innerHeight-r.bottom-14,above=r.top-14;
+    const up=below<430&&above>below;
+    box.style.left=Math.max(6,Math.min(innerWidth-box.offsetWidth-6,r.right-box.offsetWidth))+"px";
+    box.style.maxHeight=Math.min(innerHeight-12,Math.max(300,up?above:below))+"px";
+    box.style.top=Math.max(6,Math.min(innerHeight-box.offsetHeight-6,up?r.top-5-box.offsetHeight:r.bottom+5))+"px";
+  }
+  function stop(){
+    if(!active)return;
+    const request=active;active=null;
+    titleSettings("cancel",request).catch(()=>{});
+  }
+  function close(){
+    if(saving)return;
+    ++version;stop();box.close();box.remove();trigger.setAttribute("aria-expanded","false");
+    window.removeEventListener("resize",position);trigger.focus();
+  }
+  function controls(){
+    const local=provider==="local",r=record(model());
+    save.disabled=config.readonly||saving||!!active||!valid();
+    save.textContent=saving?"保存中…":loading||info.pending||local||r?.title?"保存":r?.error?"仍然保存":"直接保存";
+    run.textContent=active?"取消测试":"测试模型";
+    run.disabled=saving||loading||!valid()||info.installed===false;
+    compare.disabled=saving||!!active||loading||info.installed===false;
+    exit.disabled=saving;
+    position();
+  }
+  function rows(){
+    if(provider==="local")return;
+    const choices=ids();
+    if(custom()&&valid()&&!choices.includes(model()))choices.push(model());
+    list.innerHTML=choices.map((id,i)=>{
+      const r=record(id),busy=active?.model===id,cls=r?.error?"ts-bad":r?"ts-good":"";
+      return `<label class="ts-item"><input type="radio" name="title-model" ${!custom()&&model()===id?"checked":""} ${config.readonly?"disabled":""}>
+        <strong>${esc(label(id))}${i?"":'<em>默认</em>'}</strong>
+        <small style="grid-column:auto" class="${cls}">${busy?"正在生成…":loading||info.pending||(!id&&info.default_pending)?"读取中…":r?.error?"测试失败":r?"✓ "+(r.duration_ms/1000).toFixed(1)+" 秒":"未测试"}</small>
+        ${r?.error?`<small class="${cls}">${esc(r.error)}</small>`:""}</label>`;
+    }).join("");
+    list.querySelectorAll("input").forEach((radio,i)=>radio.onchange=()=>{
+      stop();selected[provider]=choices[i];input.hidden=true;error("");rows();controls();
+      list.querySelectorAll("input")[i]?.focus();
+    });
+  }
+  async function choose(service){
+    const current=++version;stop();provider=service;input.hidden=true;input.value="";
+    history=new Map();info={models:[],default:""};error(config.warning);
+    tabs.forEach((b,i)=>{
+      b.setAttribute("aria-pressed",Object.keys(titleServices)[i]===service);
+      b.disabled=config.readonly&&b.getAttribute("aria-pressed")!=="true";
+    });
+    const local=service==="local";
+    q(".ts-explain").textContent=config.readonly?`由 ${config.source} 控制。移除该变量并重启看板后可修改。`:
+      local?"从描述或文档名提取标题，无需安装 Agent。内容不会发送给模型。":"";
+    q(".ts-picker").hidden=local;q(".ts-sample").hidden=compare.hidden=q(".ts-add").hidden=local||config.readonly;
+    q(".ts-note").textContent="";
+    loading=!local&&!config.readonly;rows();controls();
+    if(local||config.readonly){q(".ts-note").textContent="";return;}
+    try{
+      const data=await titleSettings("models",{provider,quick:true});
+      if(version!==current)return;
+      if(!data.ok)throw Error();
+      info=data;history=new Map(Object.entries(data.history));
+      if(data.stale){
+        titleSettings("models",{provider,refresh:true}).then(fresh=>{
+          if(version!==current||!fresh.ok||active||saving||info!==data)return;
+          if(!fresh.models.length&&info.models.length)fresh.models=info.models;
+          info=fresh;history=new Map(Object.entries(fresh.history));
+          q(".ts-note").textContent=fresh.warning||(service==="claude"?"haiku、sonnet、opus 为模型别名":"");
+          rows();controls();
+        }).catch(()=>{
+          if(version!==current||info!==data)return;
+          info.pending=false;info.default_pending=false;q(".ts-note").textContent="更新失败，暂用本机列表";rows();controls();
+        });
+      }
+      q(".ts-note").textContent=data.warning||(service==="claude"?"haiku、sonnet、opus 为模型别名":"");
+    }catch{
+      if(version!==current)return;
+      q(".ts-note").textContent="列表暂不可用，可选择已有项";
+    }
+    loading=false;rows();controls();
+  }
+  async function test(id){
+    const request={provider,model:id,token:crypto.randomUUID()};
+    info={...info,pending:false,default_pending:false}; // 后台目录刷新不得覆盖新测试结果。
+    active=request;controls();rows();
+    let response;
+    try{response=await titleSettings("test",request);}catch{}
+    if(active!==request)return null;
+    active=null;
+    const result=response?.record||{error:response?.msg||"测试失败，请重试"};
+    if(response?.scope!==undefined&&response.scope!==info.scope){history.clear();info.scope=response.scope;}
+    if(response?.default!==undefined)info.default=response.default;
+    history.set(key(id),result);error(response?.warning||"");rows();controls();
+    return result;
+  }
+  run.onclick=()=>{if(active){stop();rows();controls();}else test(model());};
+  q(".ts-add").onclick=()=>{
+    stop();input.hidden=false;input.focus();rows();controls();
+  };
+  input.oninput=()=>{stop();error(valid()?"":"请输入完整模型 ID，不能包含空格");rows();controls();};
+  tabs.forEach((b,i)=>b.onclick=()=>choose(Object.keys(titleServices)[i]));
+  exit.onclick=close;
+  save.onclick=async()=>{
+    if(save.disabled)return;
+    saving=true;controls();box.querySelectorAll("button,input").forEach(b=>b.disabled=true);
+    const request={provider,model:provider==="local"?"":model()};
+    try{
+      const data=await titleSettings("save",request);
+      saving=false;
+      if(data.ok){onSave(data);close();return;}
+      error(data.msg);
+    }catch{saving=false;error("保存失败，请重试");}
+    box.querySelectorAll("button,input").forEach(b=>b.disabled=false);controls();
+  };
+  box.oncancel=e=>{e.preventDefault();close();};
+  box.onkeydown=e=>e.stopPropagation();
+  box.onpointerdown=e=>{
+    const r=box.getBoundingClientRect();
+    if(e.target===box&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))close();
+  };
+  trigger.setAttribute("aria-expanded","true");box.showModal();choose(provider);
+  q('[aria-pressed="true"]').focus();window.addEventListener("resize",position);
+  compare.onclick=()=>{
+    const dialog=document.createElement("dialog");
+    dialog.className="ts-panel ts-batch";dialog.setAttribute("aria-label","批量测试标题模型");
+    const choices=titleBatchIds([...ids(),...(custom()&&valid()?[model()]:[])],model(),info.default);
+    const checked=new Set(choices),results=new Map();
+    let queue=[],running=false,epoch=0;
+    dialog.innerHTML=`<div class="ts-row"><b>批量测试 · ${titleServices[provider]}</b><button>关闭</button></div>
+      <div class="ts-sample">固定样例 · 不发送当前草稿<br>${esc(config.sample)}</div>
+      <label><input type="checkbox"> 全选</label><div class="ts-scroll"></div>
+      <small role="status"></small><div class="ts-foot"><button>重试失败项</button><button class="ts-primary"></button></div>`;
+    document.body.append(dialog);
+    const all=dialog.querySelector("input"),area=dialog.querySelector(".ts-scroll"),
+      [back,retry,go]=dialog.querySelectorAll("button");
+    const failures=()=>choices.filter(id=>results.get(id)?.error);
+    function update(){
+      const n=checked.size,bad=failures().length;
+      all.checked=n===choices.length;all.indeterminate=n>0&&!all.checked;all.disabled=running;
+      go.textContent=running?"停止测试":`开始测试（${n}）`;go.disabled=!running&&!n;
+      retry.hidden=running||!bad;retry.textContent=`重试失败项（新增 ${bad} 次）`;
+      dialog.querySelector("[role=status]").textContent=running?`待执行 ${queue.length} 项，可随时停止`:
+        `已选 ${n} 项，预计调用 ${n} 次，可能消耗额度。单次结果仅供比较。`;
+    }
+    function draw(){
+      area.innerHTML=choices.map(id=>{
+        const r=results.get(id)||record(id),waiting=queue.includes(id),busy=running&&active?.model===id;
+        return `<div class="ts-item"><input type="checkbox" aria-label="${esc(label(id))}" ${checked.has(id)?"checked":""} ${running?"disabled":""}>
+          <strong>${esc(label(id))}</strong><span>${busy?"正在生成…":waiting?"等待中":r?.error?"测试失败":r?(r.duration_ms/1000).toFixed(1)+" 秒":"未测试"}</span>
+          ${r&&!waiting&&!busy?`<small class="${r.error?"ts-bad":"ts-good"}">${esc(r.error||r.title)} ${!running&&r.title?'<button class="ts-link">选用</button>':""}</small>`:""}</div>`;
+      }).join("");
+      area.querySelectorAll(".ts-item").forEach((row,i)=>{
+        const id=choices[i],check=row.querySelector("input"),use=row.querySelector("button");
+        check.onchange=()=>{if(check.checked)checked.add(id);else checked.delete(id);update();};
+        row.querySelector("strong").onclick=()=>check.click();
+        if(use)use.onclick=()=>{selected[provider]=id;input.hidden=true;finish();};
+      });
+      update();
+    }
+    function halt(){++epoch;running=false;queue=[];stop();rows();controls();draw();}
+    function finish(){halt();dialog.close();dialog.remove();compare.focus();}
+    async function start(items){
+      const round=++epoch;running=true;queue=items;
+      while(queue.length){
+        const id=queue.shift(),pending=test(id);draw();
+        const result=await pending;
+        if(epoch!==round||!result)return;
+        results.set(id,result);
+      }
+      running=false;draw();
+    }
+    all.onchange=()=>{checked.clear();if(all.checked)choices.forEach(id=>checked.add(id));draw();};
+    back.onclick=finish;dialog.oncancel=e=>{e.preventDefault();finish();};
+    dialog.onkeydown=e=>e.stopPropagation();
+    go.onclick=()=>running?halt():start(choices.filter(id=>checked.has(id)));
+    retry.onclick=()=>start(failures());
+    draw();dialog.showModal();
+  };
+}
+
 function showAddForm(body,status,prefill){
   // prefill：空白区粘贴/拖入预填 {title, desc, files}；描述区常显，内容与属性选择分区。
   const promoteId=(prefill&&prefill.promoteId)||"";
@@ -9148,7 +9409,9 @@ function showAddForm(body,status,prefill){
   if(promoteId)f.dataset.promoteId=promoteId;else f.dataset.taskDraft="1";
   f.innerHTML=
     '<div class="af-tw"><input type="text" class="af-title" placeholder="任务标题">'+
-    '<button type="button" class="af-title-gen" title="生成标题" aria-label="生成标题">✨</button></div>'+
+    '<div class="af-actions"><button type="button" class="af-title-gen" title="生成标题" aria-label="生成标题" hidden>✨</button>'+
+    '<button type="button" class="af-settings" aria-label="标题生成设置" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.7 2.6 2.1 1.2 2.6-.7 2 3.5-1.9 1.9v3l1.9 1.9-2 3.5-2.6-.7-2.1 1.2L14 22h-4l-.7-2.6-2.1-1.2-2.6.7-2-3.5 1.9-1.9v-3L2.6 8.6l2-3.5 2.6.7 2.1-1.2Z"/><circle cx="12" cy="12" r="3.4"/></svg></button></div></div>'+
+    '<div class="af-message" role="status" hidden></div>'+
     '<div class="ta-wrap af-desc-wrap"><textarea class="af-desc" rows="3" placeholder="支持 Markdown，可全屏编辑"></textarea>'+
     '<button type="button" class="ta-expand" title="全屏编辑" aria-label="全屏编辑">'+IC_EXPAND+'</button></div>'+
     '<div class="af-pills"></div>'+
@@ -9318,12 +9581,18 @@ function showAddForm(body,status,prefill){
   let generationSeq=0,generation=null,autoGenerationBlocked=false,lastExplicitCancelAt=0;
   // 最近一次真正写进标题框的模型结果；提交时与最终标题比对，记录采纳还是改写。
   let lastGenerated=null;
+  const settings=f.querySelector(".af-settings"),notice=f.querySelector(".af-message");
+  let titleConfig=null;
+  const enabled=()=>["codex","claude"].includes(titleConfig?.provider);
   const renderTitleGeneration=()=>{
     const running=!!generation;
     titleGen.classList.toggle("generating",running);
     titleGen.innerHTML=running?'✨ <span>生成中</span><span class="cancel-mark">×</span>':'✨';
     titleGen.title=running?"取消生成标题":"生成标题";
     titleGen.setAttribute("aria-label",titleGen.title);
+    titleGen.hidden=!running&&!enabled();settings.hidden=running;
+    settings.title=enabled()?titleServices[titleConfig.provider]+" · "+(titleConfig.model||"跟随默认"):"本地提取";
+    inp.style.paddingRight=(settings.parentElement.offsetWidth+5)+"px";
   };
   const cancelTitleGeneration=(reason="",notifyBackend=true)=>{
     if(reason==="explicit_cancel"){
@@ -9342,32 +9611,55 @@ function showAddForm(body,status,prefill){
     if(!title||titleOwner==="user")return;
     inp.value=title;titleOwner="auto";updateOk();persistDraft();
   };
+  // 上传占位符替换为同一份文档的链接时，描述正文没有改变。
+  const titleContext=raw=>String(raw).replace(/\[上传中-[0-9a-z]+…\]/g,"")
+    .replace(/\[([^\]]+)\]\(\.\.\/assets\/[^)]+\)/g,(link,name)=>titleDocuments.has(name)?"":link).trim();
   const startTitleGeneration=({manual=false,seed="",source="unknown"}={})=>{
     if(formClosed||(!manual&&(titleOwner==="user"||autoGenerationBlocked)))return;
     if(manual)autoGenerationBlocked=false;
     const documents=[...titleDocuments],text=titleGenerationText(ta.value);
+    notice.hidden=true;
     if(!text&&!documents.length){if(manual)toast("先填写描述或加入文档，再生成标题");return;}
     cancelTitleGeneration("superseded");
     if(seed)setGeneratedSeed(seed);
+    if(manual&&titleOwner==="user"&&inp.value.trim()&&!confirm("用生成结果替换手写标题？"))return;
+    if(manual&&!inp.value.trim())titleOwner="empty";
     if(!inp.value.trim())setGeneratedSeed(heuristicTitle(text)||documentTitle(documents));
-    if(manual)titleOwner="auto";
+    if(titleConfig&&!enabled()){
+      if(!manual&&!seed)setGeneratedSeed(heuristicTitle(text)||documentTitle(documents));
+      return;
+    }
     const seq=++generationSeq,jobId=(crypto.randomUUID?crypto.randomUUID():(Date.now()+"-"+Math.random()));
-    const controller=new AbortController();generation={seq,jobId,controller,expected:inp.value.trim()};renderTitleGeneration();
+    const controller=new AbortController();generation={seq,jobId,controller,expected:inp.value.trim(),desc:titleContext(ta.value)};renderTitleGeneration();
     api("/api/gen-title",{job_id:jobId,text,documents,current_title:generation.expected,source},{signal:controller.signal})
       .then(async r=>{
         if(!generation||generation.seq!==seq)return;
         const active=generation;generation=null;renderTitleGeneration();
         const title=((r&&r.ok&&r.title)||"").trim();
-        if(!title||title===active.expected)return;
+        if(!title){
+          if(!formClosed&&r.message){
+            notice.hidden=false;notice.textContent=r.message+"。已保留当前标题。";
+            for(const [name,action] of [["重试",()=>activateTitleGeneration(1)],["修改设置",()=>settings.click()]]){
+              const b=document.createElement("button");b.textContent=name;b.onclick=action;notice.append(b);
+            }
+          }else if(manual&&!formClosed){
+            if(r.outcome==="local"||r.outcome==="disabled"){
+              setGeneratedSeed(heuristicTitle(text)||documentTitle(documents));
+              toast(titleOwner==="user"?"已保留手写标题，清空后可从描述或文档名提取":"已从描述或文档名提取标题");
+            }else toast("模型未生成标题，已保留当前标题");
+          }
+          return;
+        }
+        if(title===active.expected||active.desc!==titleContext(ta.value))return;
         if(createdId){
-          const applied=await api("/api/gen-title-apply",{id:createdId,expected:active.expected,title,source,text,documents,job_id:jobId});
+          const applied=await api("/api/gen-title-apply",{id:createdId,expected:active.expected,title,source,text,documents,job_id:jobId,expected_desc:ta.value.trim()});
           if(!applied.ok||!applied.applied)return;
           await load();
           const card=document.querySelector(`.card[data-id="${createdId}"]`);
           if(card){card.classList.add("pasted");setTimeout(()=>card.classList.remove("pasted"),1200);}
           return;
         }
-        if(formClosed||titleOwner==="user"||inp.value.trim()!==active.expected)return;
+        if(formClosed||(!manual&&titleOwner==="user")||inp.value.trim()!==active.expected)return;
         inp.value=title;titleOwner="auto";updateOk();persistDraft();
         lastGenerated={title,source,text,documents,jobId};
         inp.classList.add("af-flash");setTimeout(()=>inp.classList.remove("af-flash"),1300);
@@ -9437,6 +9729,21 @@ function showAddForm(body,status,prefill){
     clearTimeout(titleClickTimer);titleClickTimer=0;
     activateTitleGeneration(e.detail);
   };
+  const refreshTitleConfig=data=>{
+    titleConfig=data;renderTitleGeneration();
+    if(data.warning){notice.hidden=false;notice.textContent=data.warning;}
+  };
+  settings.onclick=async()=>{
+    try{
+      const data=await titleSettings("read");
+      if(formClosed||!settings.isConnected||settings.getAttribute("aria-expanded")==="true")return;
+      refreshTitleConfig(data);
+      openTitleSettings(settings,data,next=>{
+        cancelTitleGeneration("superseded");notice.hidden=true;refreshTitleConfig(next);
+      });
+    }catch{toast("无法读取标题设置，请重试");}
+  };
+  titleSettings("read").then(data=>{if(!titleConfig)refreshTitleConfig(data);}).catch(()=>{});
   renderTitleGeneration();
   if(prefill&&prefill.autoTitle)startTitleGeneration({seed:prefill.title||documentTitle([...titleDocuments]),source:prefill.titleSource||"unknown"});
   const setBusy=on=>f.querySelectorAll("input,textarea,select,button").forEach(x=>x.disabled=on);

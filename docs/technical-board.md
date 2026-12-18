@@ -54,7 +54,10 @@
 
 - **提交成功即关表单**，看板数据在后台刷新。以前依赖 `load()` 里的 `render()` 顺手清掉表单 DOM，等于把一整次全量刷新算进点击响应时间。
 - 仓库、优先级和标签筛选会预填进新卡；只有用户主动改掉预填属性后才产生筛选冲突。冲突弹窗只保留「返回修改 / 创建」，创建成功后再用带「清除筛选」动作的 toast 提供可选补救，不在创建决策点顺手改变整块看板视图。
-- **自动标题**：粘贴文字、加入文档或将灵感转为待办时，先生成本地候选标题，再异步调用 `/api/gen-title`。纯图片不触发请求。模型结果不得覆盖用户手动修改的标题。
+- **自动标题**。粘贴文字、加入文档或将灵感转为待办时，先从描述或文档名本地提取。纯图片不触发请求。启用模型后异步调用 `/api/gen-title`，使用所选 CLI 的登录，发送标题指令、描述前 4000 字和最多 20 个文档名。手写暂停自动生成，点 ✨ 替换手写标题前要求确认。创建后的回填在任务锁内比较原标题和描述。
+- **本机偏好**。标题旁的设置通过 `/api/title-settings/read` 和 `save` 读取和保存。优先级由高到低为非空 `PINS_NO_LLM_TITLE`、`PINS_CODEX_TITLE_MODEL`、面板偏好 `~/.config/pins/title.json`、旧文件 `~/.config/pins/codex-titles`、`PINS_TITLE_MODEL`（Claude）、本地提取。生效的环境变量使面板只读。旧文件首选其指定的模型，空文件跟随 Codex 默认。面板保存「本地提取」后旧配置不再生效。隔离库使用自己的 `.title-settings/`，不读取正式库文件。
+- **模型与测试**。`models` 通过 Codex App Server 的 `model/list` 获取可见项及默认 ID，跟随默认时不传 `--model`。首屏先显示本机可见模型，后台核对账号及默认项。可重建的 Codex 目录快照保存在偏好目录下的 `title-catalog.json`，账号未核实时不展示旧账号记录。设置列表只显示状态与耗时，生成的样例标题在批量测试中查看。Claude 提供 haiku、sonnet、opus 别名及自定义 ID。用户发起 `test` 时后端仅用固定样例调用正式生成函数，`cancel` 用独立测试标识终止请求。批量测试按解析后的 ID 去重，逐项调用，失败继续，重试另计用量。单次耗时包含 CLI 启动和标题校验，排除排队及账号和模型目录查询。测试不写采纳日志。
+- **记录与失败**。最近一次完成结果保存在 `~/.config/pins/title-tests.json`，按账号、服务、样例版本和模型 ID 区分，无法确认账号或默认指向时不持久化对应结果。偏好和记录均使用权限 0600 的临时文件原子替换。Codex 使用只读临时工作目录和 `exec --ephemeral --ignore-user-config`，默认超时 30 秒，Claude 默认 8 秒。`PINS_TITLE_TIMEOUT` 可覆盖。缺少 CLI、超时或失败保留当前标题，不自动切换服务。
 - **生成标题的采纳 / 改写样本**：为事后分析标题质量，模型结果真正落到标题上时追加一行 JSON 到 `~/.pins/.logs/title-edits.jsonl`（字段 `ts / id / stage / event / generated / final / source / job / text / documents`；`job` 是 8 位前缀，可与 `title-trace` 对齐）。`event` 为 `accepted`（最终标题等于生成结果）或 `edited`。三个写入点：`form`——新建表单或 idea 转待办提交成功后，前端把最近一次写进标题框的模型结果经 `/api/title-feedback` 尽力上报，后端取任务落盘后的真实标题比对；`apply`——表单关闭后 `/api/gen-title-apply` 比较交换成功，记一条 `accepted`；`detail`——详情页改标题（`/api/text-commit` 或 `/api/edit`）时，只有该任务最后一条样本是 `accepted` 且被改掉的正是那个生成标题，才补一条 `edited`，之后再次改名不重复记。仅有同步候选（模型失败、超时或被取消）时不记录；生成中用户手动输入已由 `title-trace` 的 `cancel=manual_edit` 覆盖。与 `title-trace` 不同，这里刻意保存模型输入（描述前 4000 字、文档名），否则无法复盘为什么生成成这样；文件不轮转（每张新卡至多两行），不进任务库同步，不新增任务字段。CLI 改名不在记录范围。
 - 批量建子任务（`pins sub` / `/api/sub`）用 `gen_ids(n)` 只扫一遍全库，而不是每个子任务各扫一遍。CLI 是新进程、`read_task` 缓存是冷的，这条对 `pins sub A B C D E` 仍是 N 倍差别。
 
