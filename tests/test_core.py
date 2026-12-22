@@ -11342,6 +11342,32 @@ class TestAgentTools(PinsTestCase):
             install.assert_not_called()
             self.assertEqual(pins._claude_flags(self.tmp), [])
 
+    def test_codex_task_trust_requires_opt_in_branch_and_lock(self):
+        repo = os.path.join(self.tmp, "demo")
+        task = repo + "_p-ab12"
+        config = os.path.join(self.tmp, "permissions.json")
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        def git(*args):
+            subprocess.run(["git", "-C", repo, *args], check=True)
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+            "commit", "-qm", "test", "--allow-empty")
+        git("worktree", "add", "-q", "-b", "demo_p-ab12", task)
+        with mock.patch.object(pins, "PERMISSIONS_FILE", config):
+            def allowed():
+                return pins._repository_permission(task, "codex_trust")
+            git("worktree", "lock", "--reason", pins.TASK_WORKTREE_LOCK_REASON, task)
+            self.assertFalse(allowed())
+            with open(config, "w") as f:
+                json.dump({"codex_trust_tasks": True}, f)
+            self.assertTrue(allowed())
+            self.assertFalse(pins._repository_permission(repo, "codex_trust"))
+            self.assertFalse(pins._repository_permission(task, "full_access"))
+            git("worktree", "unlock", task)
+            self.assertFalse(allowed())
+            git("worktree", "lock", "--reason", pins.TASK_WORKTREE_LOCK_REASON, task)
+            subprocess.run(["git", "-C", task, "checkout", "-q", "--detach"], check=True)
+            self.assertFalse(allowed())
+
     def test_repository_permissions_are_local_and_path_specific(self):
         config = os.path.join(self.tmp, "permissions.json")
         first, other, linked = [os.path.join(self.tmp, name) for name in

@@ -14497,13 +14497,38 @@ def _codex_writable_dirs(wt):
 PERMISSIONS_FILE = os.path.join(HOME, ".config", "pins", "permissions.json")
 
 
+def _pins_task_trust_allowed(wt):
+    """仅匹配同级主仓登记、分支和锁均符合 Pins 约定的任务工作树。"""
+    wt = os.path.abspath(wt)
+    main = _task_worktree_main_candidate(wt)
+    if not main or os.path.islink(wt) or not os.path.isdir(wt):
+        return False
+    root = _main_worktree_root(wt)
+    if not root or not os.path.samefile(root, main) or os.path.samefile(root, wt):
+        return False
+    result = subprocess.run(
+        ["git", "-C", root, "worktree", "list", "--porcelain", "-z"],
+        capture_output=True, text=True, check=True)
+    for record in result.stdout.split("\0\0"):
+        fields = record.split("\0")
+        if (fields[0].startswith("worktree ")
+                and "branch refs/heads/" + os.path.basename(wt) in fields
+                and "locked " + TASK_WORKTREE_LOCK_REASON in fields
+                and os.path.samefile(fields[0][len("worktree "):], wt)):
+            return True
+    return False
+
+
 def _repository_permission(wt, capability):
-    """Only explicit main checkout paths may authorize registered worktrees."""
+    """Apply local repository permissions and optional Pins task trust."""
     try:
         with open(PERMISSIONS_FILE, encoding="utf-8") as stream:
             config = json.load(stream)
         if not isinstance(config, dict):
             return False
+        if (capability == "codex_trust" and config.get("codex_trust_tasks") is True
+                and _pins_task_trust_allowed(wt)):
+            return True
         paths = config.get(capability)
         if not isinstance(paths, list) or not paths or not all(
                 isinstance(p, str) and os.path.isabs(p) for p in paths):

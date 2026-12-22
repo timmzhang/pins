@@ -490,7 +490,7 @@ Git 交付完成并成功保存 `status: done` 后，这三个字段清除。进
 
 ### worktree 配置 Codex 信任
 
-默认由 Codex 处理目录信任。用户在本机按主仓路径显式启用 `codex_trust` 时，Pins 才为登记的工作树补充信任项。仅回收带管理标记的条目。
+默认由 Codex 处理目录信任。用户在本机按主仓路径启用 `codex_trust` 或为带 Pins 锁的任务工作树启用 `codex_trust_tasks` 时，Pins 才为登记的工作树补充信任项。仅回收带管理标记的条目。
 
 > ```toml
 > [projects."/Users/example/workspace/HelloWorld_p-demo"]
