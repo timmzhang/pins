@@ -330,7 +330,7 @@ flowchart LR
 
 | 函数 | 职责 |
 |---|---|
-| `read_chat(tid)` | 读全量消息，文件不存在或坏行安静跳过；剥旧条目残留的 `[Image #N]` 占位 |
+| `read_chat(tid)` | 读全量消息，文件不存在或坏行安静跳过；去掉旧图片占位 `[Image #N]`，将完整的 Codex `send_user_message_question_reply` 用户消息按顺序显示为问答。解析失败时保留原文，读取不改写文件 |
 | `append_chat(tid, entries, meta=None)` | 追加，文件级 `flock`，按 `(ts, 正文)` 去重——正文比较忽略图片占位与图片引用、空白（`_chat_key_text`），回合进行中被提前同步、回合结束后重同步的同一条消息不会落两次 |
 | `chat_turns(tid | entries)` | 切成轮次：一轮 = 一个 AI 回合，`say` 只在上一轮已有 `reply` 时开新轮，否则并入当前轮的 `says`（AI 答完前的连发、回合中途追加共同对应这一个输出），轮内后续消息归属当前轮，首条 `say` 之前的消息归入 `n=0` 的「按描述执行」轮；每轮附 `started / ended / duration_s` 和各 kind 计数 |
 | `chat_say_count` / `chat_meta` / `has_chat` | 计数与头部标记 |

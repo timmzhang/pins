@@ -3187,8 +3187,24 @@ _CHAT_MD_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)")
 
 
 def _chat_norm_text(text):
-    """展示用：剥掉旧条目里残留的 ``[Image #N]`` 占位（新条目已在落盘时换成图片引用）。"""
-    return _CHAT_IMAGE_MARK_RE.sub("", str(text or "")).strip()
+    """读取用户发言时展开 Codex 问答，保留原始记录供重放。"""
+    text = str(text or "").strip()
+    start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+    if text.startswith(start) and text.endswith(end):
+        try:
+            rows = json.loads(text[len(start):-len(end)])
+        except ValueError:
+            return text
+        if not isinstance(rows, list) or not rows:
+            return text
+        pairs = []
+        for row in rows:
+            if not isinstance(row, dict) or not all(
+                    isinstance(row.get(k), str) for k in ("question", "answer")):
+                return text
+            pairs.append("问：{}\n\n答：{}".format(row["question"], row["answer"]))
+        return "\n\n".join(pairs)
+    return _CHAT_IMAGE_MARK_RE.sub("", text).strip()
 
 
 def _chat_key_text(text):
@@ -3210,7 +3226,10 @@ def _chat_entry_key(entry):
     消息不会落两次，代价只是那一条的标签可能偏旧。正文经 _chat_norm_text 归一，
     存量 sidecar 里带 ``[Image #N]`` 的旧条目与剥掉标记后的新抽取结果是同一条。
     """
-    return (str(entry.get("ts") or ""), _chat_key_text(entry.get("text")))
+    text = entry.get("text")
+    if entry.get("kind") == "say":
+        text = _chat_norm_text(text)
+    return (str(entry.get("ts") or ""), _chat_key_text(text))
 
 
 def _chat_entry_clean(entry):

@@ -17698,6 +17698,20 @@ class TestChatSidecar(PinsTestCase):
         self.assertIsNone(headless[0]["say"])
         self.assertEqual(headless[0]["duration_s"], 60)
 
+    def test_codex_question_reply_in_saved_chat(self):
+        tid = self.make_task()
+        rows = [{"question": "方便测试吗？", "answer": "已准备好", "questionItemId": "internal"},
+                {"question": "哪个设备？", "answer": "手机\n平板"}]
+        raw = "<send_user_message_question_reply>\n" + json.dumps(rows) + "\n</send_user_message_question_reply>"
+        ts = "2026-09-02T02:00:00Z"
+        pins.append_chat(tid, [self.entry("say", ts, raw), self.entry("reply", ts, raw)])
+        expected = "问：方便测试吗？\n\n答：已准备好\n\n问：哪个设备？\n\n答：手机\n平板"
+        self.assertEqual(pins.board_chat(tid)["turns"][0]["say"]["text"], expected)
+        self.assertEqual(pins.read_chat(tid)[1]["text"], raw)
+        self.assertEqual(pins.append_chat(tid, pins.read_chat(tid)), 0)
+        for text in ("示例 " + raw, raw.replace("[{", "broken"), raw.replace('"answer"', '"other"')):
+            self.assertEqual(pins._chat_norm_text(text), text)
+
     def test_append_chat_dedupes_and_merges_meta(self):
         tid = self.make_task()
         rows = [self.entry("say", "2026-09-02T02:00:00Z", "q", images=["img-a.png"]),
