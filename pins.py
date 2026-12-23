@@ -7997,6 +7997,42 @@ def _staged_removal_path(wt):
     return os.path.join(parent, ".{}.pins-removing-{}".format(name, os.getpid()))
 
 
+def _hidden_removal_paths(wt, tid):
+    """隐藏路径可能已丢失 .git，只报告，不凭名称认领或递归删除。"""
+    parent = os.path.dirname(os.path.abspath(os.path.expanduser(wt)))
+    pattern = os.path.join(glob.escape(parent), ".*_" + glob.escape(tid) + ".pins-removing-*")
+    return sorted(p for p in glob.glob(pattern)
+                  if re.fullmatch(r"[0-9]+", p.rsplit(".pins-removing-", 1)[-1]))
+
+
+def _hidden_removal_blocker(wt, tid):
+    leftovers = [short_path(p) for p in _hidden_removal_paths(wt, tid)]
+    if leftovers:
+        return "发现未清理的隐藏工作目录，请核对残留内容与权限后重试：{}".format(
+            "、".join(leftovers))
+    return ""
+
+
+def _prepare_worktree_deletion(wt):
+    """Git 可能在递归删除失败时仍注销工作树，先处理只读的构建缓存目录。"""
+    def fail(exc):
+        raise exc
+
+    try:
+        # 按打开的目录描述符修改，避免软链把 chmod 引到其它工作区。
+        # 文件本身无需可写，尤其不能改动与外部缓存共享的硬链接文件。
+        device = os.lstat(wt).st_dev
+        for path, _, _, fd in os.fwalk(wt, follow_symlinks=False, onerror=fail):
+            info = os.fstat(fd)
+            if info.st_dev != device:
+                return "worktree 内存在其它挂载点，已停止清理：{}".format(short_path(path))
+            if not info.st_mode & stat.S_IWUSR and info.st_uid == os.geteuid():
+                os.fchmod(fd, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+    except OSError as exc:
+        return "无法准备删除 worktree，已保留现场：{}".format(exc)
+    return ""
+
+
 def _stage_worktree_for_removal(git, wt):
     """把已解锁的任务 worktree 移到隐藏路径，返回新路径；失败返回空串。
 
@@ -8088,6 +8124,9 @@ def _cleanup_task_worktree(main_wt, wt, branch, mode="delivery"):
             if status.returncode or status.stdout or git(
                     "merge-base", "--is-ancestor", branch, "HEAD").returncode:
                 return False, "孤儿目录含本地工作或无法核验，已保留"
+        error = _prepare_worktree_deletion(wt)
+        if error:
+            return False, error
         # 活跃任务 worktree 被 git worktree lock 保护（见 _ensure_task_worktree）。
         # 走到这里已通过全部无人驻留/干净/已合入守卫，先 unlock 再删；best effort，
         # 未上锁时 git 返回非 0 直接忽略，不影响后续 remove。
@@ -8096,11 +8135,14 @@ def _cleanup_task_worktree(main_wt, wt, branch, mode="delivery"):
         # （见 _staged_removal_path）；改名失败就按老行为原地删。
         staged = _stage_worktree_for_removal(git, wt)
         rm = git("worktree", "remove", staged or wt)
+        if not rm.returncode and (os.path.lexists(staged or wt) or os.path.lexists(wt)):
+            return False, "删除后工作目录仍存在，已保留分支：{}".format(
+                short_path(staged if staged and os.path.lexists(staged) else wt))
         if rm.returncode != 0:
             if staged and not _restore_staged_worktree(git, staged, wt):
                 return False, (
                     "worktree 目录清理失败，且已无法移回原路径，当前位于 {}；"
-                    "确认无残留改动后可手动 git worktree remove 该路径".format(
+                    "已保留分支，请核对残留内容与 Git 注册".format(
                         short_path(staged)))
             if not _registered_worktree_path(main_wt, wt):
                 return False, (
@@ -8238,6 +8280,9 @@ def _cleanup_detached_task_worktree(main_wt, wt, branch, mode="deferred"):
             main_wt, wt, tid, mode)
         if not hook_ok:
             return False, hook_note
+        error = _prepare_worktree_deletion(wt)
+        if error:
+            return False, error
         # 与注册 worktree 同理：先改名到隐藏路径再递归删除，缩短被 Skill
         # 扫描器撞见的窗口（见 _staged_removal_path）。这里已经没有 Git 注册
         # 元数据要维护，直接用 os.rename。
@@ -8479,6 +8524,12 @@ def _sweep_one_task_worktree(tid, meta, body, report=None):
             blockers.append(blocker)
             if report:
                 report("⚠ 工作目录清理受阻。{}".format(blocker))
+    if wt:
+        residual = _hidden_removal_blocker(wt, tid)
+        if residual:
+            blockers.append(residual)
+            if report:
+                report("⚠ 工作目录清理受阻。{}".format(residual))
     state = "blocked" if blockers else "waiting" if waiting else "cleaned" if applicable else "not_applicable"
     detail = "；".join(blockers + waiting)
     _update_worktree_block(tid, [], state=state, detail=detail)
@@ -11088,6 +11139,9 @@ def _discard_task_worktree_plan(tid, meta):
         return False, (
             "任务 {} 的 worktree/branch 不符合确定性命名，拒绝废除：{} / {}"
             .format(tid, short_path(wt), branch))
+    residual = _hidden_removal_blocker(wt, tid)
+    if residual:
+        return False, residual
     main_wt = _main_worktree_root(wt) if os.path.isdir(wt) else None
     main_wt = main_wt or _task_worktree_main_candidate(wt)
     if not main_wt or _same_worktree_path(main_wt, wt):
@@ -11231,11 +11285,17 @@ def _discard_task_worktree(tid, expected_meta, impact=None, orphan=False):
             if not hook_ok:
                 return False, hook_note
 
+            error = _prepare_worktree_deletion(wt)
+            if error:
+                return False, error
+
         if registered:
             git("worktree", "unlock", wt)
             staged = _stage_worktree_for_removal(git, wt) if exists else ""
             target = staged or wt
             removed = git("worktree", "remove", "--force", target)
+            if not removed.returncode and os.path.lexists(target):
+                return False, "删除后工作目录仍存在，已保留分支：{}".format(short_path(target))
             if removed.returncode != 0:
                 if staged:
                     if not _restore_staged_worktree(git, staged, wt):
@@ -23826,16 +23886,21 @@ def _deferred_worktree_paths():
     `pins gc worktrees` 用它在 sweep 前后各取一次快照，报出真正被清掉和仍被
     保留的数量——sweep 内部对每个候选都有独立的安全分支，不适合再返回汇总值。
     """
-    paths = set()
+    paths = {}
     for tid, (meta, _body) in load_all_tasks().items():
         if not meta or meta.get("status") not in ("done", "archived"):
             continue
         wt, branch = meta.get("worktree"), meta.get("branch")
-        if not wt or not branch:
+        if not wt:
             continue
         wt = os.path.abspath(os.path.expanduser(wt))
-        if os.path.basename(wt).endswith("_" + tid) and os.path.isdir(wt):
-            paths.add(wt)
+        if branch and os.path.basename(wt).endswith("_" + tid) and os.path.lexists(wt):
+            paths[wt] = [wt]
+        # 按原路径计数，避免移动后删除失败被算成一次成功和一个新候选。
+        for hidden in _hidden_removal_paths(wt, tid):
+            parent, name = os.path.split(hidden)
+            original = os.path.join(parent, name[1:].rsplit(".pins-removing-", 1)[0])
+            paths.setdefault(original, []).append(hidden)
     return paths
 
 
@@ -24138,15 +24203,15 @@ def _gc_worktrees_command():
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     after = _deferred_worktree_paths()
-    removed = sorted(before - after)
+    removed = sorted(before.keys() - after.keys())
     kept = sorted(after)
     print("✓ worktree 清理完成：扫描 {} 个候选，清理 {} 个，保留 {} 个".format(
         len(before), len(removed), len(kept)))
     for path in removed:
         print("  已清理 {}".format(short_path(path)))
     for path in kept:
-        print("  保留   {}（有人驻留、工作区不干净或分支未合入）".format(
-            short_path(path)))
+        print("  保留   {}（请查看任务清理状态）".format(
+            "、".join(short_path(actual) for actual in after[path])))
     _ui_log("runtime-gc-end", "target=worktrees scanned={} removed={} kept={}".format(
         len(before), len(removed), len(kept)))
 

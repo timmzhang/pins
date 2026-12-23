@@ -6694,11 +6694,35 @@ class TestDeferredWorktreeCleanup(PinsTestCase):
             "p-abcd|{}|deferred".format(os.path.realpath(wt)),
         ])
 
+    def test_git_success_with_hidden_directory_does_not_delete_branch(self):
+        wt = os.path.join(self.tmp, "repo_p-abcd")
+        os.mkdir(wt)
+
+        def leave_directory(argv, **kwargs):
+            if argv[3:5] == ["worktree", "move"]:
+                os.rename(argv[-2], argv[-1])
+            self.assertNotIn("branch", argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        with mock.patch.object(pins, "_worktree_in_use", return_value=False), \
+                mock.patch.object(pins, "_kill_task_preview_daemon"), \
+                mock.patch.object(pins, "_codex_remove_trust") as remove_trust, \
+                mock.patch.object(pins.subprocess, "run", side_effect=leave_directory):
+            removed, note = pins._cleanup_task_worktree(
+                self.tmp, wt, "repo_p-abcd", mode="orphan")
+        self.assertFalse(removed)
+        self.assertIn("pins-removing-", note)
+        remove_trust.assert_not_called()
+
     def test_cleanup_removes_codex_trust_only_after_worktree_remove_succeeds(self):
         wt = os.path.join(self.tmp, "repo_p-abcd")
         os.makedirs(wt)
 
         def ok_run(argv, **kwargs):
+            if argv[3:5] == ["worktree", "move"]:
+                os.rename(argv[-2], argv[-1])
+            elif argv[3:5] == ["worktree", "remove"]:
+                os.rmdir(argv[-1])
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         with mock.patch.object(pins, "_worktree_in_use", return_value=False), \
@@ -6712,6 +6736,8 @@ class TestDeferredWorktreeCleanup(PinsTestCase):
         self.assertTrue(removed)
         remove_trust.assert_called_once_with(wt)
         refresh.assert_called_once_with(wt)
+
+        os.mkdir(wt)
 
         def fail_worktree_remove(argv, **kwargs):
             # 精确让 `git worktree remove` 失败；unlock 等其它 git 调用成功。
@@ -19396,6 +19422,62 @@ class TestWorktreeCleanupHolders(PinsTestCase):
                 mock.patch.object(pins, "_codex_remove_trust"),
                 mock.patch.object(pins, "_unlink_task_worktree_cmd"),
                 mock.patch.object(pins, "_refresh_live_codex_skill_caches")]
+
+    def test_readonly_build_cache_is_removed_without_following_links(self):
+        root = self._repo("repo")
+        wt, branch = self._done_task(root)
+        with open(os.path.join(root, ".git", "info", "exclude"), "a") as fh:
+            fh.write("\n.build-cache/\n")
+        cache = os.path.join(wt, ".build-cache", "pkg")
+        os.makedirs(cache)
+        outside = os.path.join(self.tmp, "outside")
+        os.mkdir(outside)
+        os.symlink(outside, os.path.join(cache, "link"))
+        with open(os.path.join(cache, "data"), "w") as fh:
+            fh.write("cached")
+        os.chmod(outside, 0o555)
+        os.chmod(cache, 0o555)
+        try:
+            with contextlib.ExitStack() as stack:
+                for patch in self._cleanup_mocks():
+                    stack.enter_context(patch)
+                stack.enter_context(mock.patch.object(pins, "_worktree_in_use", return_value=False))
+                removed, note = pins._cleanup_task_worktree(root, wt, branch, mode="deferred")
+            self.assertTrue(removed, note)
+            self.assertEqual(os.stat(outside).st_mode & 0o777, 0o555)
+            self.assertFalse(os.path.lexists(wt))
+            self.assertFalse(os.path.lexists(pins._staged_removal_path(wt)))
+        finally:
+            os.chmod(outside, 0o755)
+            for base in (wt, pins._staged_removal_path(wt)):
+                leftover = os.path.join(base, ".build-cache", "pkg")
+                if os.path.isdir(leftover):
+                    os.chmod(leftover, 0o755)
+
+    def test_hidden_partial_removal_stays_blocked_across_sweeps(self):
+        root = self._repo("repo")
+        wt, branch = self._done_task(root)
+        self._git(root, "worktree", "unlock", wt)
+        self._git(root, "worktree", "remove", wt)
+        staged = pins._staged_removal_path(wt) + "9"
+        os.mkdir(staged)
+        marker = os.path.join(staged, "unknown")
+        with open(marker, "w") as fh:
+            fh.write("keep")
+        for _ in range(2):
+            pins._sweep_one_task_worktree("p-abcd", *pins.read_task("p-abcd"))
+            meta, _body = pins.read_task("p-abcd")
+            self.assertEqual(meta["worktree_state"], "blocked")
+            self.assertIn(os.path.basename(staged), meta["worktree_error"])
+            self.assertTrue(os.path.isfile(marker))
+            self._git(root, "show-ref", "--verify", "refs/heads/" + branch)
+        self.assertEqual(pins._deferred_worktree_paths(), {wt: [staged]})
+        allowed, note = pins._discard_task_worktree_plan("p-abcd", meta)
+        self.assertFalse(allowed)
+        self.assertIn(os.path.basename(staged), note)
+        os.rename(staged, staged + ".backup")
+        pins._sweep_one_task_worktree("p-abcd", *pins.read_task("p-abcd"))
+        self.assertEqual(pins.read_task("p-abcd")[0]["worktree_state"], "cleaned")
 
     def _holder(self, pid, exe, tty="??", uid=None, cwd=True):
         return {"pid": pid, "exe": exe, "tty": tty, "cwd": cwd,
