@@ -2221,6 +2221,66 @@ if __name__ == "__main__":
             self.wait_js("document.activeElement.matches('.s-idea .idea-quick textarea')",
                          message="从竖条快速新增时展开并聚焦输入框")
 
+        def test_created_card_pending_retry_and_timing(self):
+            log = os.path.join(self.isolate_store, ".logs", "ui.log")
+            for mode in ("slow", "failure", "race"):
+                with self.subTest(mode=mode):
+                    self.cdp.evaluate("""
+                        (() => {
+                          document.getElementById("resetFilters").click();
+                          const mode=%s, original=window.fetch;
+                          const test=window.__createTest={original,posts:0,reads:0};
+                          const gate=new Promise(resolve=>test.release=resolve);
+                          window.fetch=async(path,opt)=>{
+                            if(path==="/api/create"){
+                              test.posts++;test.op=JSON.parse(opt.body).operation_id;
+                            }
+                            if(path==="/api/tasks"){
+                              if(!opt?.headers?.["X-Pins-Create"]){
+                                if(mode!=="race")await gate;
+                              }else if(++test.reads===1){
+                                if(mode==="failure")return new Response("{}",{status:503});
+                                if(mode==="slow")await new Promise(r=>setTimeout(r,3000));
+                                if(mode==="race")await gate;
+                              }
+                            }
+                            return original(path,opt);
+                          };
+                          document.querySelector(".col.s-backlog .add-card").click();
+                          const title=document.querySelector(".add-form .af-title");
+                          title.value="待办反馈 "+mode;
+                          title.dispatchEvent(new InputEvent("input",{bubbles:true}));
+                          document.querySelector(".add-form .af-ok").click();
+                        })()
+                    """ % json.dumps(mode))
+                    try:
+                        self.wait_js("document.querySelector('.created-pending')?.textContent.includes('已创建') && !document.querySelector('.add-form')")
+                        op = self.cdp.evaluate("__createTest.op")
+                        if mode == "failure":
+                            self.wait_js("document.querySelector('.created-pending button')?.hidden===false")
+                            self.cdp.evaluate("document.querySelector('.created-pending button').click()")
+                        elif mode == "race":
+                            self.cdp.evaluate("load()", await_promise=True)
+                        else:
+                            self.cdp.evaluate("BOARD_SHAPE='';render()")
+                            self.assertTrue(self.cdp.evaluate(
+                                "document.querySelector('.created-pending strong')?.textContent==='待办反馈 slow'"))
+                        self.wait_js("!document.querySelector('.created-pending') && "
+                                     "DATA.tasks.filter(t=>t.title===%s).length===1" %
+                                     json.dumps("待办反馈 " + mode))
+                        self.assertEqual(self.cdp.evaluate("__createTest.posts"), 1)
+                    finally:
+                        self.cdp.evaluate("window.fetch=__createTest.original;__createTest.release()")
+                    def trace_ready():
+                        with open(log, encoding="utf-8") as handle:
+                            lines = [line for line in handle if "op=" + op in line]
+                        return (any("phase=create" in line and "write_ms=" in line for line in lines)
+                                and any("phase=tasks" in line and "board_ms=" in line for line in lines)
+                                and any("result=shown" in line and "frame_ms=" in line for line in lines)
+                                and (mode != "failure" or any("refresh_error" in line for line in lines)))
+                    _wait_until(trace_ready, message="创建、列表与浏览器计时关联")
+                    self.assertEqual(self.cdp.evaluate("window.__e2eErrors"), [])
+
         def test_new_task_filter_conflict_modal_and_recovery_toast(self):
             title = "筛选冲突 E2E"
             self.cdp.evaluate("""
