@@ -1459,6 +1459,55 @@ if __name__ == "__main__":
                             "迟到的生成结果不能重新打开已关闭表单")
             self.cdp.evaluate("window.api=window.__titleOriginalApi")
 
+        def test_local_document_title_uses_topic_without_status_or_count(self):
+            js = self.cdp.evaluate
+            self.assertEqual(js("documentTitle(['定稿流程.md','另一个主题.pdf'])"), "定稿流程")
+            self.assertEqual(js("documentTitle(['定稿.md','项目_终稿.html'])"), "项目")
+            self.assertEqual(js("documentTitle(['搜索定位优化方案_v2.1_定稿.md','搜索定位优化对比稿.html'])"),
+                             "搜索定位优化")
+            self.assertEqual(js("documentTitle(['产品2 待办页重构设计稿最终版.md'])"), "产品2 待办页重构")
+            self.assertEqual(js("documentTitle(['方案.md'])"), "方案")
+            self.wait_js("!!document.querySelector('.col.s-backlog .add-card')")
+            js("document.querySelector('.col.s-backlog .add-card').click()")
+            self.wait_js("!!document.querySelector('.add-form .af-desc')")
+            for ext, mime in (("md", "text/markdown"), ("html", "text/html")):
+                self.paste_file(".add-form .af-desc", "示例应用 牌库用量定稿." + ext,
+                                mime, b"example")
+                self.wait_js("document.querySelector('.af-desc').value.includes('定稿." +
+                             ext + "](../assets/') && document.querySelector('.af-title').value === '示例应用 牌库用量'")
+            self.capture_artifact("document-title")
+            js("document.querySelector('.af-ok').click()")
+            card = "document.querySelector('.col.s-backlog').innerText.includes('示例应用 牌库用量')"
+            self.wait_js("!document.querySelector('.add-form') && " + card)
+            js("window.beforeReload=true")
+            self.cdp.call("Page.reload")
+            self.wait_js("!window.beforeReload && !!document.querySelector('.col.s-backlog') && " + card)
+            self.assertEqual(js("DATA.tasks.find(t=>t.title.startsWith('示例应用 牌库用量')).title"),
+                             "示例应用 牌库用量")
+
+        def test_local_idea_document_title(self):
+            js = self.cdp.evaluate
+            links = ("[搜索优化方案.md](../assets/doc-example.md)\n"
+                     "[搜索优化对比稿.html](../assets/doc-example.html)")
+            idea = _http_json(self.base_url, "/api/create", {"title": links, "status": "idea"})
+            js("load()", await_promise=True)
+            js("openIdeaPromotion(DATA.tasks.find(t=>t.id===%s))" % json.dumps(idea["msg"]))
+            self.wait_js("document.querySelector('.af-title')?.value === '搜索优化'")
+            self.assertEqual(js("document.querySelector('.af-desc').value.trim()"), links)
+            js("document.querySelector('.af-cancel').click()")
+
+        def test_local_title_prioritizes_explicit_document_work(self):
+            js = self.cdp.evaluate
+            self.wait_js("!!document.querySelector('.col.s-backlog .add-card')")
+            js("document.querySelector('.col.s-backlog .add-card').click()")
+            self.wait_js("!!document.querySelector('.add-form .af-desc')")
+            js("document.querySelector('.af-desc').value='请评审搜索定位优化方案\\n'")
+            self.paste_file(".add-form .af-desc", "搜索定位优化方案定稿.md", "text/markdown", b"example")
+            self.wait_js("document.querySelector('.af-desc').value.includes('](../assets/') && "
+                         "document.querySelector('.af-title').value === '请评审搜索定位优化方案'")
+            js("document.querySelector('.af-ok').click()")
+            self.wait_js("!document.querySelector('.add-form')")
+
         def test_task_title_generation_is_cancellable_retriggerable_and_background_safe(self):
             self.cdp.evaluate("""
                 (() => {
@@ -1510,12 +1559,15 @@ if __name__ == "__main__":
                 "window.__titleCancels.some(x => x.reason === 'manual_edit')",
                 message="手动编辑立即取消且过期结果不覆盖")
 
+            self.wait_js("document.querySelector('.af-desc').value.includes('roadmap.md](../assets/')")
             self.cdp.evaluate("window.__confirm=confirm;window.confirm=()=>false;document.querySelector('.af-title-gen').click()")
             self.assertEqual(self.cdp.evaluate("__titleRequests.length"), 1)
             self.cdp.evaluate("window.confirm=()=>true;document.querySelector('.af-title-gen').click();window.confirm=__confirm")
             self.wait_js("window.__titleRequests.length === 2 && "
                          "window.__titleRequests[1].body.source === 'manual'",
                          message="手动重新触发标题生成")
+            self.assertEqual(self.cdp.evaluate("__titleRequests[1].body.documents"), ["roadmap.md"])
+            self.assertEqual(self.cdp.evaluate("__titleRequests[1].body.text"), "")
             self.cdp.evaluate(
                 "window.__titleRequests[1].resolve({ok:true,title:'生成文档任务标题'})")
             self.wait_js("document.querySelector('.af-title').value === '生成文档任务标题'",

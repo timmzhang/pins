@@ -9650,11 +9650,11 @@ function showAddForm(body,status,prefill){
   const startTitleGeneration=({manual=false,seed="",source="unknown"}={})=>{
     if(formClosed||(!manual&&(titleOwner==="user"||autoGenerationBlocked)))return;
     if(manual)autoGenerationBlocked=false;
-    const documents=[...titleDocuments],text=titleGenerationText(ta.value);
+    const documents=[...titleDocuments],text=titleGenerationText(titleContext(ta.value));
     notice.hidden=true;
     if(!text&&!documents.length){if(manual)toast("先填写描述或加入文档，再生成标题");return;}
     cancelTitleGeneration("superseded");
-    if(seed)setGeneratedSeed(seed);
+    if(seed)setGeneratedSeed(source==="description_document"?(heuristicTitle(text)||seed):seed);
     if(manual&&titleOwner==="user"&&inp.value.trim()&&!confirm("用生成结果替换手写标题？"))return;
     if(manual&&!inp.value.trim())titleOwner="empty";
     if(!inp.value.trim())setGeneratedSeed(heuristicTitle(text)||documentTitle(documents));
@@ -9878,9 +9878,9 @@ function openIdeaPromotion(t){
   closeDetail();
   if(statusSel!=="__all"){statusSel="__all";saveFilters();renderPills();render();}
   const body=document.querySelector('.col-body[data-status="backlog"]');if(!body)return;
-  const desc=t.idea_content||"",text=titleGenerationText(desc),documents=[];
-  showAddForm(body,"backlog",{promoteId:t.id,desc,title:heuristicTitle(text),
-    autoTitle:!!text,documents,titleSource:"idea"});body.scrollTo({top:0});
+  const desc=t.idea_content||"",{text,documents}=ideaTitleContext(desc);
+  showAddForm(body,"backlog",{promoteId:t.id,desc,title:heuristicTitle(text)||documentTitle(documents),
+    autoTitle:!!text||documents.length>0,documents,titleSource:"idea"});body.scrollTo({top:0});
 }
 // 复用列结构和未修改的卡片，避免更新单张卡片时重建整个看板。
 let BOARD_SHAPE="";                  // 上一次渲染的列结构键
@@ -11324,10 +11324,31 @@ function heuristicTitle(raw){
   return "";
 }
 function titleDocumentNames(files){return(files||[]).filter(f=>taskFileKind(f)==="document").map(f=>f.name||"文档");}
+function ideaTitleContext(desc){
+  const documents=[];
+  const text=titleGenerationText(desc.replace(/\[([^\]]+)\]\(\.\.\/assets\/doc-[^)]+\)/g,(link,name)=>{
+    if(taskFileKind({name})!=="document")return link;
+    documents.push(name);return "";
+  }));
+  return{text,documents};
+}
 function documentTitle(names){
-  const clean=(names||[]).map(name=>String(name||"").replace(/\.[^.]+$/,"").replace(/[_-]+/g," ").trim()).filter(Boolean);
-  if(!clean.length)return"";
-  return clean.length===1?clean[0]:`${clean[0]} 等 ${clean.length} 份文档`;
+  // 同一主题常同时附上 Markdown 和 HTML，标题只取首个有效主题。
+  let fallback="";
+  for(const name of names||[]){
+    const stem=String(name||"").split(/[\\/]/).pop().replace(/\.[^.]+$/,"").replace(/[_-]+/g," ").trim();
+    if(!fallback)fallback=stem;
+    // 只从末尾逐层去掉文档标记，保留“定稿流程”等主题词和产品名中的数字。
+    let topic=stem;
+    while(topic){
+      const next=topic.replace(/(?:方案|设计稿|对比稿|定稿|终稿|最终版|已确认|第\d+版)$/,"")
+        .replace(/(^|[^a-z0-9])v\d+(?:\.\d+)*$/i,"$1").trim();
+      if(next===topic)break;
+      topic=next;
+    }
+    if(topic)return topic;
+  }
+  return fallback;
 }
 function titleGenerationText(raw){
   return String(raw||"")
