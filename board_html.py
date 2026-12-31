@@ -631,6 +631,9 @@ BOARD_HTML = r"""<!doctype html>
   .add-card svg{width:16px;height:16px}
   .add-card:hover{background:#e8eaee;color:var(--fg)}
   /* 新增卡片表单：标题一等公民（无边框），选填项收成属性胶囊，整卡只有外层一个边框 */
+  .created-pending{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;overflow-wrap:anywhere}
+  .created-pending small{display:block;margin-top:6px;color:var(--muted)}
+  .created-pending button{margin-top:6px}
   .add-form{display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px solid #93b4f6;border-radius:10px;padding:12px;box-shadow:0 1px 2px rgba(20,23,28,.05)}
   .add-form .af-title{width:100%;box-sizing:border-box;border:none;outline:none;background:none;font:inherit;font-size:14px;font-weight:600;color:var(--fg);padding:2px 1px}
   .add-form .af-title::placeholder{color:#b6bac1;font-weight:400}
@@ -2660,7 +2663,7 @@ function toolChip(owner){
   // 顺序：先应用图标，再运行端图标
   return `<span class="toolx" title="${esc(tip)}">${brd}${sfc}</span>`;
 }
-async function api(path,body,extra){
+async function api(path,body,extra,onHeaders){
   const opt=body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{};
   if(extra)Object.assign(opt,extra);
   let r;
@@ -2671,6 +2674,8 @@ async function api(path,body,extra){
     // 的瞬断，补拍的心跳成功即清零计数，不会误弹。错误原样抛回调用方，行为不变。
     onHbError();beat();throw e;
   }
+  if(onHeaders)onHeaders();
+  if(onHeaders&&!r.ok)throw new Error("HTTP "+r.status);
   return r.json();
 }
 let toolRequest=null,toolExpiry=0,toolStatus="idle",toolCheckedAt=0;
@@ -3047,11 +3052,18 @@ function flushPendingDragBoardData(){
   if(p.seq<=BOARD_APPLIED_SEQ)return false;
   BOARD_APPLIED_SEQ=p.seq;applyBoardData(p.data);return true;
 }
-async function load(){
+async function load(trace=null){
   if(IS_INSIGHTS)return loadInsights();
   const seq=++BOARD_LOAD_SEQ;
   let data;
-  try{data=await api("/api/tasks");}catch(e){BOARD_LOAD_FAILED=true;throw e;}
+  try{
+    if(trace){
+      trace.mark("refresh");
+      data=await api("/api/tasks",null,{headers:{"X-Pins-Create":trace.op}},()=>trace.mark("headers"));
+      trace.mark("parsed");
+      if(!Array.isArray(data?.tasks))throw new Error("Invalid board snapshot");
+    }else data=await api("/api/tasks");
+  }catch(e){BOARD_LOAD_FAILED=true;throw e;}
   BOARD_LOAD_FAILED=false;
   finishBoardLoad(seq,data);
 }
@@ -9206,6 +9218,7 @@ function detachTaskDraftForBoardRebuild(){
   d.form.remove();return state;
 }
 function syncTaskDraftAfterRender(focusState){
+  syncCreatedCards();
   if(ACTIVE_TASK_DRAFT){mountActiveTaskDraft(focusState);return;}
   const stored=readStoredTaskDraft(),body=taskDraftBody();
   if(stored&&body)showAddForm(body,"backlog",{restoredDraft:stored});
@@ -9432,6 +9445,54 @@ function openTitleSettings(trigger,config,onSave){
   };
 }
 
+// 时间均为从本次提交开始的毫秒偏移。双 rAF 只代表浏览器有过绘制机会。
+function createTrace(op){
+  const start=performance.now(),ms={};
+  return {op,mark(key){ms[key]=Math.round(performance.now()-start);},
+    report(id,result){
+      fetch("/api/create-timing",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({op,id,result,ms}),keepalive:true}).catch(()=>{});
+    }};
+}
+const pendingCreates=new Map();
+function syncCreatedCards(){
+  for(const [id,{el,trace}] of pendingCreates){
+    if(!DATA.tasks.some(t=>t.id===id&&t.status!=="idea")){
+      const body=taskDraftBody();
+      if(body&&el.parentNode!==body)body.insertBefore(el,body.querySelector(".card,.empty"));
+      continue;
+    }
+    el.remove();pendingCreates.delete(id);
+    trace.mark("render");
+    const card=document.querySelector('.card[data-id="'+CSS.escape(id)+'"]');
+    if(!card){trace.report(id,"hidden");continue;}
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      trace.mark("frame");trace.report(id,"shown");
+    }));
+  }
+}
+async function refreshCreatedCard(form,id,title,trace){
+  const el=document.createElement("div");
+  el.className="created-pending";el.setAttribute("role","status");
+  el.innerHTML='<strong></strong><small></small><button type="button" hidden>重新刷新</button>';
+  el.querySelector("strong").textContent=title;
+  const label=el.querySelector("small"),retry=el.querySelector("button");
+  pendingCreates.set(id,{el,trace});
+  form.replaceWith(el);
+  trace.mark("placeholder");
+  syncCreatedCards(); // 心跳可能已经拿到了新卡
+  async function refresh(){
+    retry.hidden=true;label.textContent="✓ 已创建 · 正在刷新…";
+    try{await load(trace);}
+    catch(e){
+      if(!pendingCreates.has(id))return;
+      trace.mark("failed");trace.report(id,"refresh_error");
+      label.textContent="✓ 已创建 · 看板刷新失败";retry.hidden=false;
+    }
+  }
+  retry.onclick=refresh;
+  if(pendingCreates.has(id))await refresh();
+}
 function showAddForm(body,status,prefill){
   // prefill：空白区粘贴/拖入预填 {title, desc, files}；描述区常显，内容与属性选择分区。
   const promoteId=(prefill&&prefill.promoteId)||"";
@@ -9797,6 +9858,7 @@ function showAddForm(body,status,prefill){
       if(act!=="keep"){inp.focus();return false;}
     }
     setBusy(true);
+    const trace=createTrace(operationId);
     let r;
     try{
       r=await api(promoteId?"/api/promote":"/api/create",{id:promoteId,title:v,status,
@@ -9804,13 +9866,15 @@ function showAddForm(body,status,prefill){
         worktree:repoWt,
         priority:prio,parent:parentId,owner_tool:ownerTool||((DATA.available_tools||[]).length===1?DATA.available_tools[0]:""),tags,
         reference_source:referenceSource,operation_id:operationId});
+      trace.mark("response");
     }catch(e){
+      trace.mark("failed");trace.report("","create_error");
       // 网络异常/连接中断（如服务端热重载瞬间掉线）：数据可能已经写盘成功，
       // 只是响应没送达——不能断言"创建失败"，提示用户刷新确认，并解除禁用让其可重试
       alert("网络异常，创建请求的响应丢失了——刷新页面确认一下是否已经创建成功，避免重复创建");
       setBusy(false);updateOk();return false;
     }
-    if(!r.ok){alert(r.msg||"创建失败");setBusy(false);updateOk();return false;}
+    if(!r.ok){trace.report("","create_error");alert(r.msg||"创建失败");setBusy(false);updateOk();return false;}
     createdId=r.msg||"";formClosed=true;  // 供 LLM 标题回填定位新卡片
     if(lastGenerated&&createdId){
       const g=lastGenerated;
@@ -9819,8 +9883,7 @@ function showAddForm(body,status,prefill){
     releaseDraft();
     gcOrphan();  // 已写进描述的引用会被保留，只清粘贴后又删掉的
     // 写盘成功后立即结束本次表单；看板在后台刷新，不自动展开下一张空表单。
-    f.remove();
-    await load();
+    await refreshCreatedCard(f,createdId,v,trace);
     // 灵感已转为待办，源卡随刷新离开灵感列；空槽保持到这里，不先弹回再消失
     if(promoteId)setPromotingIdea("");
     // 卡片确实建了、只是当前筛选下看不见：把去向和补救都交给创建成功回执。

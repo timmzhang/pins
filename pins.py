@@ -13139,7 +13139,7 @@ def subtask_status_meta(meta, body=""):
 
 
 def board_create(title, status, desc="", worktree="", priority="", parent="",
-                 owner_tool="", reference_source="", tags=None):
+                 owner_tool="", reference_source="", tags=None, *, timing=None):
     """看板手动新增卡片：仅支持 idea（灵感）/ backlog（待办）。
     desc 选填（落「描述」段），worktree 选填（绑定所属仓库），
     priority 选填（P0-P3，表单默认 P1；非法值回落标题关键词识别），
@@ -13206,12 +13206,15 @@ def board_create(title, status, desc="", worktree="", priority="", parent="",
     if owner_tool:
         meta["owner_tool"] = owner_tool
     body = "## 描述\n{}\n\n## 进度日志\n".format(desc or title)
+    started = time.perf_counter()
     create_task(meta, body)
+    if timing is not None:
+        timing["write_ms"] = (time.perf_counter() - started) * 1000
     return True, tid
 
 
 def board_promote_idea(tid, title, desc="", worktree="", priority="P1",
-                       owner_tool="", tags=None):
+                       owner_tool="", tags=None, *, timing=None):
     """原地把极简灵感转为待办；id、created 和图片引用保持不变。"""
     meta, body = read_task(tid)
     if not meta:
@@ -13246,7 +13249,10 @@ def board_promote_idea(tid, title, desc="", worktree="", priority="P1",
         meta["owner_tool"] = tool
     event = progress_event("board", "backlog", "由灵感转为待办")
     new_body = "## 描述\n{}\n\n## 进度日志\n{}\n".format(desc, event)
+    started = time.perf_counter()
     update_task(meta, new_body)
+    if timing is not None:
+        timing["write_ms"] = (time.perf_counter() - started) * 1000
     return True, tid
 
 
@@ -21544,6 +21550,24 @@ def _present_board_detail(query, tid):
     return d
 
 
+def _create_trace_id(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", value) else ""
+
+
+def _log_create_client(p):
+    # 仅接受固定阶段与数值，避免把草稿内容或任意日志行写进 ui.log。
+    op = _create_trace_id(p.get("op"))
+    result, ms = p.get("result"), p.get("ms")
+    if (not op or result not in ("shown", "hidden", "refresh_error", "create_error")
+            or not isinstance(ms, dict)):
+        return False
+    phases = ("response", "placeholder", "refresh", "headers", "parsed", "failed", "render", "frame")
+    offsets = ["{}_ms={}".format(k, ms[k]) for k in phases
+               if type(ms.get(k)) is int and 0 <= ms[k] <= 86400000]
+    return _ui_log("create-client", "op={} id={} result={} {}".format(
+        op, _create_trace_id(p.get("id")), result, " ".join(offsets)))
+
+
 def _ui_log_path():
     return _runtime_log_path("ui.log")
 
@@ -22955,6 +22979,24 @@ def run_server(port):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
 
+        def _create_json(self, obj, op, phase, start, *, version_end=None, timing=None):
+            if not op:
+                return self._json(obj)
+            built = time.perf_counter()
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            encoded = time.perf_counter()
+            self._send(200, raw, "application/json; charset=utf-8")
+            if version_end is None:
+                detail = "operation_ms={:.1f}".format((built - start) * 1000)
+                if timing and "write_ms" in timing:
+                    detail += " write_ms={:.1f}".format(timing["write_ms"])
+            else:
+                detail = "version_ms={:.1f} board_ms={:.1f}".format(
+                    (version_end - start) * 1000, (built - version_end) * 1000)
+            _ui_log("create-server", "op={} phase={} {} encode_ms={:.1f} send_ms={:.1f} bytes={}".format(
+                op, phase, detail, (encoded - built) * 1000,
+                (time.perf_counter() - encoded) * 1000, len(raw)))
+
         def _body(self):
             ln = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(ln) if ln else b"{}"
@@ -23048,10 +23090,13 @@ def run_server(port):
             elif path == "/api/tasks":
                 # 指纹先于读数据取：期间若有新的写入，指纹落在旧值上，下一轮
                 # watchdog 自然会再 +1 触发一次刷新——宁可多刷一次，不能漏刷。
+                op = _create_trace_id(self.headers.get("X-Pins-Create"))
+                start = time.perf_counter()
                 version = sync_tasks_version()
+                version_end = time.perf_counter()
                 data = board_data(port)
                 data["tasks_version"] = version
-                self._json(data)
+                self._create_json(data, op, "tasks", start, version_end=version_end)
             elif path == "/api/document-latest":
                 from urllib.parse import parse_qs, urlsplit
                 query = parse_qs(urlsplit(self.path).query)
@@ -23347,12 +23392,17 @@ def run_server(port):
                 ok, msg = board_edit_idea(
                     p.get("id", ""), p.get("text", ""), bool(p.get("raw")))
                 self._json({"ok": ok, "msg": msg})
+            elif path == "/api/create-timing":
+                self._json({"ok": _log_create_client(p)})
             elif path == "/api/promote":
+                timing = {}
+                start = time.perf_counter()
                 ok, msg = board_promote_idea(
                     p.get("id", ""), p.get("title", ""), p.get("desc", ""),
                     p.get("worktree", ""), p.get("priority", "P1"),
-                    p.get("owner_tool", ""), p.get("tags", []) or [])
-                self._json({"ok": ok, "msg": msg})
+                    p.get("owner_tool", ""), p.get("tags", []) or [], timing=timing)
+                self._create_json({"ok": ok, "msg": msg}, _create_trace_id(p.get("operation_id")),
+                                  "promote", start, timing=timing)
             elif path == "/api/fields":
                 ok, msg = board_set_fields(p.get("id", ""), p)
                 self._json({"ok": ok, "msg": msg})
@@ -23384,6 +23434,8 @@ def run_server(port):
                 ok, msg = board_delete_supplement(p.get("id", ""), idx)
                 self._json({"ok": ok, "msg": msg})
             elif path == "/api/create":
+                timing = {}
+                start = time.perf_counter()
                 ok, msg = idempotent_operation(
                     p.get("operation_id", ""),
                     lambda: board_create(
@@ -23391,8 +23443,9 @@ def run_server(port):
                         p.get("desc", ""), p.get("worktree", ""),
                         p.get("priority", ""), p.get("parent", ""),
                         p.get("owner_tool", ""), p.get("reference_source", ""),
-                        p.get("tags", []) or []))
-                self._json({"ok": ok, "msg": msg})
+                        p.get("tags", []) or [], timing=timing))
+                self._create_json({"ok": ok, "msg": msg}, _create_trace_id(p.get("operation_id")),
+                                  "create", start, timing=timing)
             elif path == "/api/sub":
                 ok, msg = idempotent_operation(
                     p.get("operation_id", ""),

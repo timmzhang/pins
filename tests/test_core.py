@@ -297,8 +297,8 @@ class TestBoardCreateFormContract(unittest.TestCase):
         end = html.index("function openIdeaPromotion(t){", start)
         create_form = html[start:end]
         self.assertIn('promoteId?"/api/promote":"/api/create"', create_form)
-        close = create_form.index("    f.remove();")
-        refresh = create_form.index("    await load();", close)
+        close = create_form.index("    releaseDraft();")
+        refresh = create_form.index("    await refreshCreatedCard(f,createdId,v,trace);", close)
         self.assertLess(close, refresh)
         self.assertNotIn("showAddForm(next,status)", create_form)
 
@@ -3948,7 +3948,7 @@ process.stdout.write(JSON.stringify(results));
             r'let BOARD_LOAD_SEQ=0,BOARD_APPLIED_SEQ=0,PENDING_DRAG_BOARD_DATA=null,BOARD_LOAD_FAILED=false;',
             r'function finishBoardLoad\(seq,data\)\{.*?\n\}',
             r'function flushPendingDragBoardData\(\)\{.*?\n\}',
-            r'async function load\(\)\{.*?\n\}',
+            r'async function load\(trace=null\)\{.*?\n\}',
         ]
         parts = []
         for pattern in patterns:
@@ -3992,7 +3992,7 @@ function api(){return new Promise(resolve=>resolvers.push(resolve));}
             r'let BOARD_LOAD_SEQ=0,BOARD_APPLIED_SEQ=0,PENDING_DRAG_BOARD_DATA=null,BOARD_LOAD_FAILED=false;',
             r'function finishBoardLoad\(seq,data\)\{.*?\n\}',
             r'function flushPendingDragBoardData\(\)\{.*?\n\}',
-            r'async function load\(\)\{.*?\n\}',
+            r'async function load\(trace=null\)\{.*?\n\}',
         ]
         parts = []
         for pattern in patterns:
@@ -5447,7 +5447,7 @@ class TestMarkdownDocumentImageImport(PinsTestCase):
         self.assertIn('.card.drag-origin>*,.idea-card.promoting>*{visibility:hidden}', html)
         self.assertIn('if(promoteId)setPromotingIdea(promoteId);', html)
         # 成功：刷新之后才撤空槽，避免卡片先弹回灵感列再消失
-        self.assertIn('    await load();\n    // 灵感已转为待办', html)
+        self.assertIn('    await refreshCreatedCard(f,createdId,v,trace);\n    // 灵感已转为待办', html)
         # 取消：固定定位替身跨列飞回，不被灵感列滚动容器裁掉
         self.assertIn('if(promoteId)flyIdeaHome(promoteId,from).then(', html)
         self.assertIn('host.className="s-idea fly-home-host";', html)
@@ -15221,8 +15221,8 @@ class TestAgentTools(PinsTestCase):
         html = pins.board_html.BOARD_HTML
         self.assertIn('REPO_OPTIONS_IN_FLIGHT=api("/api/repos")', html)
         self.assertIn('if(key==="repo")', html)
-        self.assertNotIn('api("/api/repos")', html[html.index("async function load()"):
-                                                    html.index("async function load()") + 500])
+        self.assertNotIn('api("/api/repos")', html[html.index("async function load(trace=null)"):
+                                                    html.index("async function load(trace=null)") + 500])
         self.assertIn(
             'const items=(allowNone?[["__none","无"]]:[])\n'
             '    .concat((DATA.repos||[]).map(r=>[r,esc(r),actionLabel]));',
