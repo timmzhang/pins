@@ -7700,6 +7700,8 @@ def _worktree_in_use(wt, ignore_task_preview=False):
 # 启动、没有控制终端）也绝不能被当成残留后台进程结束。
 WORKTREE_SESSION_EXE_NAMES = frozenset((
     "claude", "codex", "traecli", "traex", "trae", "trae-cli", "agy", "antigravity"))
+XCODE_SERVICE_HUB = ("/Applications/Xcode.app/Contents/SharedFrameworks/"
+                     "DVTInstrumentsFoundation.framework/Resources/DTServiceHub")
 WORKTREE_HOLDER_TERM_WAIT = 3.0
 WORKTREE_HOLDER_KILL_WAIT = 1.0
 
@@ -7830,6 +7832,26 @@ def _unverified_codex_holders(sessions, tid):
     return ""
 
 
+def _orphan_hub_identity(holder):
+    """只识别已由 launchd 接管的 Xcode 宿主机服务，排除模拟器和同名程序。"""
+    pid = holder["pid"]
+    if holder.get("exe") != XCODE_SERVICE_HUB or _process_parent_pid(pid) != 1:
+        return None
+    identity = _codex_process_identity(pid)
+    if identity and identity["exe"] == XCODE_SERVICE_HUB and identity["uid"] == os.getuid():
+        return identity
+    return None
+
+
+def _verified_survivors(remaining, targets, hubs):
+    sessions, eligible, _ = _classify_worktree_holders(remaining)
+    if sessions:
+        return set()
+    return {h["pid"] for h in eligible
+            if targets.get(h["pid"]) == h
+            and (h["pid"] not in hubs or _orphan_hub_identity(h) == hubs[h["pid"]])}
+
+
 def _settle_worktree_holders(wt, tid="", report=None):
     """清理前处理占用进程，返回 ``(state, detail)``。
 
@@ -7851,12 +7873,21 @@ def _settle_worktree_holders(wt, tid="", report=None):
         if uncertain:
             return "blocked", uncertain
         return "session", "、".join(_worktree_holder_label(h) for h in sessions)
+    hubs = {}
+    for holder in killable:
+        if holder["exe"] == XCODE_SERVICE_HUB:
+            identity = _orphan_hub_identity(holder)
+            if identity:
+                hubs[holder["pid"]] = identity
+    killable = [h for h in killable if h["exe"] != XCODE_SERVICE_HUB or h["pid"] in hubs]
     if killable and report:
         report("等待后台进程 {} 退出…".format(
             "、".join(_worktree_holder_label(h) for h in killable)))
+    targets = {}
     for holder in killable:
         try:
             os.kill(holder["pid"], signal.SIGTERM)
+            targets[holder["pid"]] = holder
             _ui_log("worktree-holder-terminate", "task={} pid={} exe={} wt={}".format(
                 tid, holder["pid"], holder.get("exe", ""), wt))
         except ProcessLookupError:
@@ -7864,16 +7895,33 @@ def _settle_worktree_holders(wt, tid="", report=None):
         except OSError as exc:
             _ui_log("worktree-holder-terminate-fail", "task={} pid={} error={}".format(
                 tid, holder["pid"], exc))
-    remaining = holders
-    if killable:
-        # 只等被结束的那批退出；其余占用者本来就不会因为等待而消失。
-        killed = {h["pid"] for h in killable}
-        remaining = _wait_worktree_holders_exit(wt, killed, WORKTREE_HOLDER_TERM_WAIT)
-        # 实测 Xcode 的 DTServiceHub 忽略 SIGTERM（两个实例 SIGTERM 后
-        # 仍存活数分钟），宽限期过后对仍存活的同一批进程补一次 SIGKILL。
+    remaining = (_worktree_holders(wt, ignore_task_preview=True)
+                 if killable and not targets else holders)
+    if targets:
+        killed = set(targets)
+        # XPC 收到 TERM 后可能一直等待 tfpserver 事务。仅对已核实的孤儿服务
+        # 在原宽限期内尝试一次 INT，不缩短其它进程的退出时间。
+        deadline = time.monotonic() + WORKTREE_HOLDER_TERM_WAIT
+        if hubs.keys() & killed:
+            remaining = _wait_worktree_holders_exit(wt, killed, 0.5)
+            if remaining is None:
+                return "blocked", "结束后台进程后无法复核占用身份，请恢复进程查询权限后重试"
+            survivors = _verified_survivors(remaining, targets, hubs)
+            for pid in sorted(survivors & hubs.keys()):
+                try:
+                    os.kill(pid, signal.SIGINT)
+                    _ui_log("worktree-holder-interrupt", "task={} pid={} wt={}".format(tid, pid, wt))
+                except ProcessLookupError:
+                    pass
+                except OSError as exc:
+                    _ui_log("worktree-holder-interrupt-fail", "task={} pid={} error={}".format(
+                        tid, pid, exc))
+            killed = survivors
+        if killed:
+            remaining = _wait_worktree_holders_exit(wt, killed, max(0, deadline - time.monotonic()))
         if remaining is None:
             return "blocked", "结束后台进程后无法复核占用身份，请恢复进程查询权限后重试"
-        survivors = killed & {h["pid"] for h in remaining}
+        survivors = killed & _verified_survivors(remaining, targets, hubs)
         if survivors and report:
             report("等待超时，正在强制结束 {}…".format(
                 "、".join(_worktree_holder_label(h) for h in remaining if h["pid"] in survivors)))

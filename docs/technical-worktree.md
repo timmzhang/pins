@@ -318,7 +318,8 @@ UI 后台补扫按 `PINS_DIR` 使用非阻塞文件锁去重：同一份任务�
 | 类别 | 判定 | 处理 |
 |---|---|---|
 | 会话 | 当前进程及祖先、有控制终端、或可执行名是 `claude`/`codex`/`traecli` 等 Agent 本体（Codex app-server 以 `start_new_session` 启动、没有终端） | 延迟清理并显示「worktree 待清理 · 会话占用」，不告警、不结束任何进程；无终端 Codex 另核验托管证据 |
-| 可结束的后台残留 | 同一用户、无控制终端、不在 `.app/Contents/MacOS/` 下、以 worktree 为 cwd | 仅当**没有任何会话类占用者**时发 `SIGTERM`，宽限 3 秒后对仍存活的同一批进程补 `SIGKILL`（实测 Xcode 的 `DTServiceHub` 忽略 SIGTERM），`ui.log` 记 `worktree-holder-terminate` / `worktree-holder-kill` |
+| 可结束的后台残留 | 同一用户、无控制终端、不在 `.app/Contents/MacOS/` 下、以 worktree 为 cwd | 仅当**没有任何会话类占用者**时发 `SIGTERM`，宽限 3 秒后对仍存活的同一批进程补 `SIGKILL`，`ui.log` 记 `worktree-holder-terminate` / `worktree-holder-kill` |
+| Xcode 宿主机 DTServiceHub | 标准 Xcode 安装路径且符合上述后台条件，父进程为 PID 1，身份可核实 | XPC 可能因 tfpserver 事务未释放而延迟退出。发出 SIGTERM 约 0.5 秒后复核进程启动时间、身份和会话占用，仍符合条件时尝试一次 SIGINT，记录 `worktree-holder-interrupt`。3 秒总宽限期结束后再次核实才可发 SIGKILL。 |
 | 其它 | App 主进程、别的用户、只持有打开文件、`ps` 查不到身份 | 不动，列进卡片原因交给用户 |
 
 「有会话就一个都不结束」是关键约束：会话还在时，同目录下 Claude 的后台 shell、正在编译的

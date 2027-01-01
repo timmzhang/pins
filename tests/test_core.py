@@ -19534,8 +19534,57 @@ class TestWorktreeCleanupHolders(PinsTestCase):
         self.assertEqual(detail, "Xcode(32)")
         kill.assert_called_once_with(31, pins.signal.SIGTERM)
 
+    def test_settle_rechecks_if_process_disappears_before_term(self):
+        wt = os.path.join(self.tmp, "repo_p-abcd")
+        os.makedirs(wt)
+        with mock.patch.object(pins, "_worktree_holders",
+                               side_effect=[[self._holder(41, "/bin/sh")], []]), \
+                mock.patch.object(pins, "_process_parent_pid", return_value=None), \
+                mock.patch.object(pins.os, "kill", side_effect=ProcessLookupError) as kill:
+            self.assertEqual(pins._settle_worktree_holders(wt), ("free", ""))
+        kill.assert_called_once_with(41, pins.signal.SIGTERM)
+
+    def test_hub_interrupt_requires_same_orphan_and_no_session(self):
+        wt = os.path.join(self.tmp, "repo_p-abcd")
+        os.makedirs(wt)
+        hub = self._holder(41, pins.XCODE_SERVICE_HUB)
+        identity = dict(pid=41, exe=hub["exe"], started="old", uid=os.getuid())
+        term, interrupt, kill = pins.signal.SIGTERM, pins.signal.SIGINT, pins.signal.SIGKILL
+        for case, expected, state in [
+                ("exit", [term], "free"),
+                ("interrupt", [term, interrupt], "free"),
+                ("fallback", [term, interrupt, kill], "free"),
+                ("parent", [], "blocked"),
+                ("unknown", [], "blocked"),
+                ("reused", [term], "blocked"),
+                ("session", [term], "session"),
+                ("changed", [term], "blocked")]:
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                sent = []
+                def holders(*args, **kwargs):
+                    if sent and case == "session":
+                        return [hub, self._holder(42, "/bin/zsh", tty="ttys001")]
+                    if sent and case == "changed":
+                        return [dict(hub, cwd=False)]
+                    if sent and sent == expected and state == "free":
+                        return []
+                    return [hub]
+                def inspect(pid):
+                    if case == "unknown":
+                        return None
+                    return dict(identity, started="new") if sent and case == "reused" else identity
+                stack.enter_context(mock.patch.object(pins, "_worktree_holders", side_effect=holders))
+                stack.enter_context(mock.patch.object(pins, "_process_parent_pid",
+                    side_effect=lambda pid: (82 if case == "parent" else 1) if pid == 41 else None))
+                stack.enter_context(mock.patch.object(pins, "_codex_process_identity", side_effect=inspect))
+                stack.enter_context(mock.patch.object(pins.time, "sleep"))
+                stack.enter_context(mock.patch.object(pins.time, "monotonic", side_effect=itertools.count()))
+                stack.enter_context(mock.patch.object(pins.os, "kill", side_effect=lambda pid, sig: sent.append(sig)))
+                self.assertEqual(pins._settle_worktree_holders(wt, "p-abcd")[0], state)
+                self.assertEqual(sent, expected)
+
     def test_settle_escalates_to_sigkill_when_sigterm_is_ignored(self):
-        """实测 DTServiceHub 忽略 SIGTERM：宽限期后只对同一批进程补 SIGKILL。"""
+        """模拟后台进程忽略 SIGTERM：宽限期后只对同一批进程补 SIGKILL。"""
         wt = os.path.join(self.tmp, "repo_p-abcd")
         os.makedirs(wt)
         bg = self._holder(41, "/x/DTServiceHub")
