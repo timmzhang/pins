@@ -14289,6 +14289,18 @@ class TestAgentTools(PinsTestCase):
         self.assertEqual(request["params"]["cwd"], os.path.abspath(self.tmp))
         fake_sock.close.assert_called_once()
 
+    def test_codex_execute_only_names_loaded_top_level_threads(self):
+        history = {"id": 2, "result": {"data": [
+            {"id": "old"}, {"id": "current"}, {"id": "child", "parentThreadId": "current"}]}}
+        loaded = {"id": 3, "result": {"data": ["current", "child", "other-cwd"]}}
+        for replies in ([history, loaded], [loaded, history]):
+            with mock.patch.object(pins, "_ws_connect_unix"), \
+                    mock.patch.object(pins, "_ws_send") as send, \
+                    mock.patch.object(pins, "_ws_recv_text", side_effect=list(map(json.dumps, replies))):
+                threads = pins._codex_list_threads("/tmp/app.sock", self.tmp, loaded_only=True)
+            self.assertEqual(threads, [{"id": "current"}])
+            self.assertEqual(json.loads(send.call_args[0][1])["method"], "thread/loaded/list")
+
     def test_trae_cli_list_threads_filters_subagents_and_uses_cwd(self):
         fake_sock = mock.Mock()
         replies = iter([

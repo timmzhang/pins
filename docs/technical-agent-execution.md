@@ -282,6 +282,7 @@ flowchart LR
     G --> H[关闭重复窗口，只保留一个前端]
 ```
 
+- **Codex 新任务启动**。普通执行使用独占服务时，控制器显示启动提示，服务就绪后直接启动 TUI。后台取同目录顶层会话与本服务已加载会话的交集，用于提前命名。正式绑定仍等 `pins start`。此路径省去启动前的 `thread-baseline` 查询，切换空会话与恢复仍保留快照。
 - **Codex 恢复会 fork 出新 thread id**：Codex 在恢复的 TUI 里提交首条新消息时，不续写原 rollout，而是 fork 一个新 thread（新 rollout 的 `forked_from_id` 指向原 id），此后对话全部落在新 id 下。使用独立服务时，`_codex-run --resume` 的控制器因此在整个会话期间保持对同 cwd `thread/list` 的低频轮询（2 秒），出现基线（启动前快照 + 原 session id）以外的新顶层 thread 即视为本会话的延续：立即把任务 `session_id` 重绑到新 id、命名新 thread，并在进度日志落一条 `resume · 会话延续为新 thread：<新>（原 <旧>）`。这样下一次恢复才会拉起含最新对话的 fork，而不是回到 fork 前的旧会话。基线快照失败时，fork 监视会把首次成功列出的 threads 全部当作既有会话再开始监视，避免把恢复前就存在的旧 thread 误判成延续。
 
 #### 脱管 fork：用户自行恢复的会话

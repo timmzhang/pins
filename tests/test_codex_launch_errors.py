@@ -180,11 +180,12 @@ class TestCodexLaunchErrors(PinsTestCase):
                                                       return_value='original'))
                 stack.enter_context(mock.patch.object(pins, '_start_codex_app_server',
                                                       side_effect=server_start))
-                stack.enter_context(mock.patch.object(pins, '_codex_list_threads', return_value=[]))
+                listing = stack.enter_context(mock.patch.object(pins, '_codex_list_threads', return_value=[]))
                 sink = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8"))
                 stack.enter_context(mock.patch.object(sys, 'stderr', sink))
                 with self.assertRaises(SystemExit) as stopped:
                     pins.cmd_codex_run(args)
+                self.assertEqual(listing.call_count, 0 if action == "execute" else 1)
                 self.assertEqual(stopped.exception.code, 0 if recover else 1)
                 sink.seek(0)
                 output = sink.read()

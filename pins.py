@@ -17757,7 +17757,7 @@ def _sync_task_session_title(tid, meta=None, defer_codex_done=False, reason="sta
     return True, ""
 
 
-def _codex_list_threads(socket_path, worktree):
+def _codex_list_threads(socket_path, worktree, loaded_only=False):
     """列出指定 cwd 的顶层 Codex threads，供新空会话在首条 prompt 前完成绑定。"""
     sock = _ws_connect_unix(socket_path)
     try:
@@ -17769,19 +17769,33 @@ def _codex_list_threads(socket_path, worktree):
                 "cwd": os.path.abspath(worktree), "limit": 100,
                 "sortKey": "created_at", "sortDirection": "desc"}},
         ]
+        # 独占服务只加载本次 TUI 的会话。同目录的历史记录不能据此命名。
+        pending = {2}
+        if loaded_only:
+            requests.append({"method": "thread/loaded/list", "id": 3, "params": {}})
+            pending.add(3)
         for request in requests:
             _ws_send(sock, json.dumps(request, ensure_ascii=False, separators=(",", ":")))
         deadline = time.time() + 8
-        while time.time() < deadline:
+        threads, loaded = [], set()
+        while pending:
+            if time.time() >= deadline:
+                raise TimeoutError("thread/list 超时")
             message = json.loads(_ws_recv_text(sock))
-            if message.get("id") != 2:
+            request_id = message.get("id")
+            if request_id not in pending:
                 continue
             if message.get("error"):
                 raise RuntimeError(message["error"].get("message") or message["error"])
-            threads = (message.get("result") or {}).get("data") or []
-            return [thread for thread in threads
-                    if thread.get("id") and not thread.get("parentThreadId")]
-        raise TimeoutError("thread/list 超时")
+            data = (message.get("result") or {}).get("data") or []
+            if request_id == 3:
+                loaded = set(data)
+            else:
+                threads = data
+            pending.remove(request_id)
+        return [thread for thread in threads
+                if thread.get("id") and not thread.get("parentThreadId")
+                and (not loaded_only or thread["id"] in loaded)]
     finally:
         sock.close()
 
@@ -18174,7 +18188,7 @@ def _codex_should_yield_binding(bound_session, session):
 def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
                                 stop_event, resume_session="", persist_discovered=False,
                                 launch_id="", baseline_ready=True,
-                                done_title_ready=None, shared=None):
+                                done_title_ready=None, shared=None, loaded_only=False):
     """发现/绑定本次 Codex thread，并持续把 Pins 状态与标题同步过去。
 
     新建与切换空会话没有首条 ``pins start``，因此不能只等任务文件变化。控制器
@@ -18236,7 +18250,7 @@ def _wait_and_name_codex_thread(tid, socket_path, worktree, baseline_sessions,
             slow_poll = bound_session or time.time() - loop_started >= 120
             next_discovery = time.time() + (2.0 if slow_poll else 0.5)
             try:
-                threads = _codex_list_threads(socket_path, worktree)
+                threads = _codex_list_threads(socket_path, worktree, loaded_only=loaded_only)
                 if fail_streak:
                     _ui_log("codex-thread-discover-ok", "id={} after={}".format(tid, fail_streak))
                     fail_streak, last_err = 0, ""
@@ -19517,6 +19531,8 @@ def cmd_codex_run(args):
     """
     import threading
 
+    if sys.stdout.isatty():
+        print("正在启动 Codex…", flush=True)
     ensure_dirs()
     # ``_codex-run`` 是 Codex TUI 的宿主进程，不受子进程 workspace-write 沙箱
     # 限制。即使不是从看板 prepare 链路进入，也要在 Codex 加载 skills 前补扫。
@@ -19593,7 +19609,7 @@ def cmd_codex_run(args):
             baseline_sessions.add(args.resume)
         if shared is not None:
             shared.expected_resume = args.resume or ""
-        else:
+        elif args.empty or args.resume:
             try:
                 with _launch_phase(args.id, args.launch_id, "thread-baseline"):
                     baseline_sessions.update(
@@ -19612,6 +19628,9 @@ def cmd_codex_run(args):
             args=(args.id, socket_path, wt, baseline_sessions, stop_event,
                   args.resume, bool(args.empty) or bool(args.resume),
                   args.launch_id, baseline_ready, done_title_ready, shared),
+            # 普通执行由 pins start 确认身份。提前命名只看独占服务已加载的
+            # 顶层会话，无需在 TUI 启动前等待同目录历史快照。
+            kwargs={"loaded_only": shared is None and not (args.empty or args.resume)},
             daemon=True)
         renamer.start()
         # The app-server startup above leaves a final race window.  Recheck just
